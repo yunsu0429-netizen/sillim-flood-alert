@@ -126,6 +126,25 @@ def ingest(path: Path, spaces_path: Path | None = None) -> dict:
     sp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     log.info("spaces.json %s %s: 노드 %d개 (이전 %s) — 실행 중인 서버는 20초 안에 자동 반영",
              "교체" if old else "추가", r.jibun, len(nodes), len(old["nodes"]) if old else "없음")
+    if doc.get("scenario") is not None:
+        ingest_scenario(str(r.gid), r.jibun, doc["scenario"], Path(path).name)
+    return entry
+
+
+def ingest_scenario(gid: str, jibun: str, sc: dict, src_name: str, path: Path | None = None) -> dict:
+    """교환 파일의 시나리오 자료 → data/manual/scenarios.json 그 건물 항목 통째 교체 (docs/scenario_contract.md).
+    자동 생성(테스트) 건물은 is_test로 표시되고, AI 판정 전이면 시나리오 B가 비어 있어 웹에 '데이터 없음'으로 보인다."""
+    from src.engine import scenario_data
+    entry = {"jibun": jibun, "source": sc.get("source") or f"Revit 내보내기 ({src_name})"} | \
+            {k: v for k, v in sc.items() if k != "source"}
+    b = scenario_data.parse_building(gid, entry)
+    if b.errors:
+        raise ValueError("시나리오 자료 오류: " + "; ".join(b.errors))
+    p = Path(path) if path else scenario_data.PATH
+    data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"schema": scenario_data.SCHEMA, "buildings": {}}
+    data.setdefault("buildings", {})[gid] = entry
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("scenarios.json %s: 테스트=%s, 노드 %d개, 경고 %d건", jibun, b.is_test, len(b.nodes), len(b.warnings))
     return entry
 
 

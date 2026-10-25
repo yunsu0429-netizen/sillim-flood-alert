@@ -21,6 +21,8 @@ public sealed class ExchangeDoc
     [JsonPropertyName("note")] public string? Note { get; set; }
     [JsonPropertyName("building")] public BuildingInfo Building { get; set; } = new();
     [JsonPropertyName("nodes")] public List<Node> Nodes { get; set; } = new();
+    /// <summary>시나리오 분석 자료 (docs/scenario_contract.md 건물 항목 모양). 웹 ingest가 scenarios.json에 통째로 쓴다. 없으면 건드리지 않음.</summary>
+    [JsonPropertyName("scenario")] public System.Text.Json.Nodes.JsonObject? Scenario { get; set; }
 
     static readonly JsonSerializerOptions Opt = new()
     {

@@ -7,6 +7,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>  <!-- 반지하 자동 생성 입력 창 -->
     <AssemblyName>SillimFlood</AssemblyName>
     <RootNamespace>SillimFlood</RootNamespace>
     <OutputPath>bin\Revit$(RevitVersion)\</OutputPath>
@@ -15,6 +16,12 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <Version>0.1.0</Version>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WinForms의 암묵적 using이 Revit 형식(Application, Color)과 겹치므로 빼고, 필요한 곳만 별칭으로 쓴다 -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <ItemGroup>
     <Reference Include="RevitAPI">

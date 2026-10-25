@@ -41,6 +41,12 @@ public static class SharedParams
 
     public const string TagValue = "WebImport";       // Comments 꼬리표: 건물 1동 가져오기로 만든 요소
     public const string SiteTag = "WebSite";          // Comments 꼬리표: 관리 화면(지형·건물 매스)으로 만든 요소
+    public const string AutoTag = "SFAutoGen";        // Comments 꼬리표: 테스트용 반지하 자동 생성으로 만든 요소 (삭제 대상)
+
+    // 시나리오 분석 (docs/scenario_contract.md §4) — 기존 매개변수와 겹치지 않는 새 항목만 FL_ 접두어
+    public const string FlAuto = "FL_자동생성";
+    public const string FlAutoType = "FL_자동생성유형";   // A / B / C
+    public const string FlAutoSeed = "FL_자동생성시드";
 
     static readonly (string Name, ForgeTypeId Spec)[] Defs =
     {
@@ -56,6 +62,18 @@ public static class SharedParams
         (GaugeUtil, SpecTypeId.Number),
     };
 
+    static readonly (string Name, ForgeTypeId Spec)[] FlDefs =
+    {
+        (FlAuto, SpecTypeId.Boolean.YesNo), (FlAutoType, SpecTypeId.String.Text), (FlAutoSeed, SpecTypeId.String.Text),
+    };
+
+    /// <summary>시나리오 매개변수는 바닥·벽·문·계단·일반 모델에 바인딩 (기존 매개변수 바인딩은 그대로).</summary>
+    static readonly BuiltInCategory[] FlCats =
+    {
+        BuiltInCategory.OST_Floors, BuiltInCategory.OST_Walls, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Stairs,
+        BuiltInCategory.OST_GenericModel,
+    };
+
     /// <summary>프로젝트에 바인딩된 공유 매개변수의 ElementId (뷰 필터·일람표용).</summary>
     public static ElementId IdOf(Document doc, string name) =>
         new FilteredElementCollector(doc).OfClass(typeof(SharedParameterElement)).Cast<SharedParameterElement>()
@@ -67,7 +85,12 @@ public static class SharedParams
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SillimFlood", "SillimFlood_SharedParams.txt");
 
     /// <summary>트랜잭션 안에서 호출. 정의·바인딩이 없을 때만 만든다. 반환: 새로 바인딩한 개수.</summary>
-    public static int Ensure(Document doc)
+    public static int Ensure(Document doc) => Bind(doc, Defs, Cats);
+
+    /// <summary>트랜잭션 안에서 호출. 시나리오 분석용 FL_ 매개변수.</summary>
+    public static int EnsureScenario(Document doc) => Bind(doc, FlDefs, FlCats);
+
+    static int Bind(Document doc, (string Name, ForgeTypeId Spec)[] defs, BuiltInCategory[] bics)
     {
         Application app = doc.Application;
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
@@ -79,9 +102,9 @@ public static class SharedParams
             DefinitionFile file = app.OpenSharedParameterFile() ?? throw new InvalidOperationException("공유 매개변수 파일을 열 수 없음: " + FilePath);
             DefinitionGroup group = file.Groups.get_Item(Group) ?? file.Groups.Create(Group);
             var cats = app.Create.NewCategorySet();
-            foreach (var bic in Cats) cats.Insert(Category.GetCategory(doc, bic));
+            foreach (var bic in bics) cats.Insert(Category.GetCategory(doc, bic));
             int added = 0;
-            foreach (var (name, spec) in Defs)
+            foreach (var (name, spec) in defs)
             {
                 Definition def = group.Definitions.get_Item(name)
                                  ?? group.Definitions.Create(new ExternalDefinitionCreationOptions(name, spec) { Visible = true });

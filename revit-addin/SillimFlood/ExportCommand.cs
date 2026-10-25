@@ -103,6 +103,17 @@ public class ExportCommand : IExternalCommand
             n.Assumed?.Remove("position");                    // Revit에서 놓은 위치는 사람이 확인한 위치
             x.Nodes.Add(n);
         }
+        var auto = els.FirstOrDefault(e => SharedParams.Bool(e, SharedParams.FlAuto) == true);
+        if (auto != null)                                    // 테스트용 자동 생성 건물: 웹에 '테스트'로 표시 (AI 판정 전이라 시나리오 B는 비어 있음)
+            x.Scenario = new System.Text.Json.Nodes.JsonObject
+            {
+                ["is_test"] = true,
+                ["test_meta"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["type"] = SharedParams.Text(auto, SharedParams.FlAutoType), ["seed"] = SharedParams.Text(auto, SharedParams.FlAutoSeed),
+                },
+                ["source"] = "Revit 반지하 자동 생성(테스트) — 실제 건물 구조 아님",
+            };
         Check(x);
         return x;
     }

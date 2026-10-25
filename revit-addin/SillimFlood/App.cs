@@ -33,6 +33,15 @@ public class App : IExternalApplication
             {
                 ToolTip = "판정 서버(localhost:5173)에서 실시간 또는 2022-08-08 재생 등급을 받아 건물 매스 색·값만 바꿉니다.",
             });
+            var scen = app.CreateRibbonPanel(TabName, "시나리오(테스트)");
+            scen.AddItem(new PushButtonData("SF_Generate", "반지하 자동\n생성(테스트)", asm.Location, typeof(GenerateCommand).FullName)
+            {
+                ToolTip = "선택한(또는 하나뿐인) 가져온 건물 안에 테스트용 반지하(유형 A·B·C)를 네이티브 바닥·벽·문·경사 바닥 계단으로 만듭니다. 같은 시드 = 같은 모델.",
+            });
+            scen.AddItem(new PushButtonData("SF_DeleteGenerated", "자동 생성\n모델 삭제", asm.Location, typeof(DeleteGeneratedCommand).FullName)
+            {
+                ToolTip = "자동 생성으로 만든 객체(Comments = SFAutoGen:웹_ID)만 지웁니다. 지우기 전에 개수를 보여 줍니다.",
+            });
             return Result.Succeeded;
         }
         catch (Exception ex)
