@@ -233,7 +233,12 @@ public static class BasementGenerator
                             top_elev_m = Math.Round(p.StairTopZ, 3), bottom_elev_m = Math.Round(p.StairBottomZ, 3),
                             plan_area_m2 = Math.Round((p.Stair.U1 - p.Stair.U0) * p.StairW, 2), area_rain_exposed_m2 = 0.0 });
         }
-        var doors = p.Doors.Select((d, k) => (object)new { id = $"D{k + 1:00}", unit = $"B{k + 1:00}호", node = corridorId, swing = d.Swing, width_m = d.Width }).ToList();
+        var doors = p.Doors.Select((d, k) =>
+        {
+            var (x, y) = p.ToXY(d.U, p.InteriorWallV);                   // 채점에서 위치로 짝짓기 (판정 입력에는 넣지 않음)
+            return (object)new { id = $"D{k + 1:00}", unit = $"B{k + 1:00}호", node = corridorId, swing = d.Swing, width_m = d.Width,
+                                 xy = new[] { Math.Round(x, 3), Math.Round(y, 3) } };
+        }).ToList();
         return new Dictionary<string, object?>
         {
             ["schema"] = "sillim-flood-truth/1", ["web_id"] = webId, ["type"] = p.Type, ["seed"] = p.Seed,

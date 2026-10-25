@@ -38,6 +38,10 @@ public class App : IExternalApplication
             {
                 ToolTip = "선택한(또는 하나뿐인) 가져온 건물 안에 테스트용 반지하(유형 A·B·C)를 네이티브 바닥·벽·문·경사 바닥 계단으로 만듭니다. 같은 시드 = 같은 모델.",
             });
+            scen.AddItem(new PushButtonData("SF_Analyze", "AI 판정", asm.Location, typeof(AnalyzeCommand).FullName)
+            {
+                ToolTip = "선택한(또는 하나뿐인) 건물의 지하 구조를 Claude가 해석해 저류 노드·연결·세대 현관문을 FL_ 매개변수로 기록합니다. 판정 서버(localhost:5173)가 켜져 있어야 합니다.",
+            });
             scen.AddItem(new PushButtonData("SF_DeleteGenerated", "자동 생성\n모델 삭제", asm.Location, typeof(DeleteGeneratedCommand).FullName)
             {
                 ToolTip = "자동 생성으로 만든 객체(Comments = SFAutoGen:웹_ID)만 지웁니다. 지우기 전에 개수를 보여 줍니다.",

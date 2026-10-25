@@ -62,10 +62,40 @@ public static class SharedParams
         (GaugeUtil, SpecTypeId.Number),
     };
 
-    static readonly (string Name, ForgeTypeId Spec)[] FlDefs =
+    /// <summary>AI 판정 매개변수 (docs/scenario_contract.md §4). 이름 끝 _m = 길이, _m2 = 면적 — 값 쓰기도 이 규칙으로 변환.</summary>
+    public static readonly string[] FlText =
     {
-        (FlAuto, SpecTypeId.Boolean.YesNo), (FlAutoType, SpecTypeId.String.Text), (FlAutoSeed, SpecTypeId.String.Text),
+        "FL_AI분석일시", "FL_AI분석모델", "FL_검토메모", "FL_객체역할", "FL_AI판단근거", "FL_AI확신도", "FL_노드ID", "FL_노드명",
+        "FL_상부덮개", "FL_연결ID", "FL_연결유형", "FL_상류노드ID", "FL_하류노드ID", "FL_유입구문유무", "FL_문ID", "FL_세대명",
+        "FL_문앞노드ID", "FL_열림방향",
     };
+    public static readonly string[] FlLen =
+        { "FL_기준지표면표고_m", "FL_바닥표고_m", "FL_폭B_m", "FL_턱상단표고_m", "FL_상단표고_m", "FL_하단표고_m", "FL_막힘기준수심_m" };
+    public static readonly string[] FlArea =
+        { "FL_총면적_m2", "FL_제외면적_m2", "FL_유효면적_m2", "FL_강우노출면적_m2", "FL_계단투영면적_m2" };
+    public static readonly string[] FlYesNo = { "FL_시나리오B_대상", "FL_관리자검토완료", "FL_관리자확정", "FL_판정대상" };
+    public const string FlLocked = "FL_관리자확정";
+
+    static readonly (string Name, ForgeTypeId Spec)[] FlDefs =
+        new (string, ForgeTypeId)[] { (FlAuto, SpecTypeId.Boolean.YesNo), (FlAutoType, SpecTypeId.String.Text), (FlAutoSeed, SpecTypeId.String.Text) }
+        .Concat(FlText.Select(n => (n, SpecTypeId.String.Text))).Concat(FlLen.Select(n => (n, SpecTypeId.Length)))
+        .Concat(FlArea.Select(n => (n, SpecTypeId.Area))).Concat(FlYesNo.Select(n => (n, SpecTypeId.Boolean.YesNo))).ToArray();
+
+    /// <summary>JSON 값 하나를 이름 규칙(단위)에 맞춰 쓴다. 반환: 썼는지.</summary>
+    public static bool SetFl(Element e, string name, System.Text.Json.JsonElement v)
+    {
+        var p = e.LookupParameter(name);
+        if (p == null || p.IsReadOnly) return false;
+        switch (v.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.True: case System.Text.Json.JsonValueKind.False: return p.Set(v.GetBoolean() ? 1 : 0);
+            case System.Text.Json.JsonValueKind.Number:
+                var d = v.GetDouble();
+                return name.EndsWith("_m2") ? p.Set(Coords.M2(d)) : name.EndsWith("_m") ? p.Set(Coords.M(d)) : p.Set(d);
+            case System.Text.Json.JsonValueKind.String: return p.Set(v.GetString() ?? "");
+            default: return false;
+        }
+    }
 
     /// <summary>시나리오 매개변수는 바닥·벽·문·계단·일반 모델에 바인딩 (기존 매개변수 바인딩은 그대로).</summary>
     static readonly BuiltInCategory[] FlCats =

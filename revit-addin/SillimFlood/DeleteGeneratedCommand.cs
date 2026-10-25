@@ -38,7 +38,9 @@ public class DeleteGeneratedCommand : IExternalCommand
             if (r != TaskDialogResult.Yes) return Result.Cancelled;
             using var t = new Transaction(doc, "침수위험: 자동 생성 모델 삭제");
             t.Start();
-            doc.Delete(gen.Select(e => e.Id).Concat(byB.SelectMany(g => TrackedOpenings(doc, g.Key))).ToList());
+            var markers = new FilteredElementCollector(doc).WhereElementIsNotElementType()       // 그 건물의 AI 판정 표시 객체도 함께
+                .Where(e => byB.Any(g => SharedParams.Comments(e) == $"{AnalyzeCommand.MarkerTag}:{g.Key}")).Select(e => e.Id);
+            doc.Delete(gen.Select(e => e.Id).Concat(byB.SelectMany(g => TrackedOpenings(doc, g.Key))).Concat(markers).ToList());
             foreach (var g in byB)
                 foreach (var w in GenerateCommand.BuildingWalls(doc, g.Key))
                 {

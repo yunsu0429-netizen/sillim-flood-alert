@@ -8,6 +8,7 @@ numpy==2.5.3
 pandas==3.0.6
 geopandas==1.2.0
 shapely==2.1.2
+anthropic==2.3.0
 pyproj==3.8.0
 pyarrow==25.0.1
 rasterio==1.5.2

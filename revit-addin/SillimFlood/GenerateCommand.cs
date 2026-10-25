@@ -56,7 +56,7 @@ public class GenerateCommand : IExternalCommand
     }
 
     /// <summary>대상 건물: 선택한 외곽 벽의 웹_ID. 선택이 없고 건물이 하나면 그 건물.</summary>
-    static List<string> TargetWebIds(UIDocument uidoc)
+    internal static List<string> TargetWebIds(UIDocument uidoc)
     {
         var doc = uidoc.Document;
         var sel = uidoc.Selection.GetElementIds().Select(doc.GetElement)
@@ -241,27 +241,42 @@ public class GenerateCommand : IExternalCommand
     {
         double v0 = p.BandLo, v1 = p.BandHi;
         double z = p.Type == "A" ? p.CorridorZ : p.HallZ;
-        var (mx, my) = p.ToXY(p.EntranceU, (v0 + v1) / 2);
-        var mid = Coords.Local(mx, my);
-        double D(Wall x)                                                 // 평면 거리 (가져온 벽은 반지하 레벨 높이에 있음)
+        // 복도 띠(v0~v1)가 입구 쪽에서 가로지르는 외벽: 주축 좌표로 바꿔 띠 범위와 겹치는 길이가 가장 긴 벽 (입구 u 근처)
+        Wall? best = null;
+        double bestLen = 0, bv0 = 0, bv1 = 0;
+        foreach (var x in walls)
         {
             var c = ((LocationCurve)x.Location).Curve;
-            return c.Distance(new XYZ(mid.X, mid.Y, c.GetEndPoint(0).Z));
+            var a = Geometry2D.ToUV((Coords.ToM(c.GetEndPoint(0).X), Coords.ToM(c.GetEndPoint(0).Y)), p.Angle);
+            var b = Geometry2D.ToUV((Coords.ToM(c.GetEndPoint(1).X), Coords.ToM(c.GetEndPoint(1).Y)), p.Angle);
+            if (Math.Abs(a.V - b.V) < 1e-6) continue;                    // u 방향 벽은 띠를 가로지르지 않음
+            double lo = Math.Max(v0, Math.Min(a.V, b.V)), hi = Math.Min(v1, Math.Max(a.V, b.V));
+            if (hi - lo <= 0.3) continue;
+            double uMid = a.U + ((lo + hi) / 2 - a.V) * (b.U - a.U) / (b.V - a.V);
+            if (Math.Abs(uMid - p.EntranceU) > 0.6) continue;
+            if (hi - lo > bestLen) { best = x; bestLen = hi - lo; bv0 = lo; bv1 = hi; }
         }
-        var w = walls.OrderBy(D).FirstOrDefault();
         why = "";
-        if (w == null || D(w) > Coords.M(0.5)) { why = "입구 위치에 외벽 없음"; return null; }
+        if (best == null) { why = "입구 위치에서 복도 띠를 가로지르는 외벽 없음"; return null; }
         try
         {
-            var (ax, ay) = p.ToXY(p.EntranceU, v0);
-            var (bx, by) = p.ToXY(p.EntranceU, v1);
-            return doc.Create.NewOpening(w, Coords.Local(ax, ay, z), Coords.Local(bx, by, z + 2.1));
+            var bc = ((LocationCurve)best.Location).Curve;
+            (double, double) At(double v)                                // 그 벽 위에서 v인 점
+            {
+                var a = Geometry2D.ToUV((Coords.ToM(bc.GetEndPoint(0).X), Coords.ToM(bc.GetEndPoint(0).Y)), p.Angle);
+                var b = Geometry2D.ToUV((Coords.ToM(bc.GetEndPoint(1).X), Coords.ToM(bc.GetEndPoint(1).Y)), p.Angle);
+                return p.ToXY(a.U + (v - a.V) * (b.U - a.U) / (b.V - a.V), v);
+            }
+            var (ax, ay) = At(bv0 + 0.05);
+            var (bx, by) = At(bv1 - 0.05);
+            if (bestLen < v1 - v0 - 0.2) Log.Warn($"입구 외벽이 복도 폭보다 짧음: 개구부 {bestLen - 0.1:0.00}m (복도 {v1 - v0:0.00}m)");
+            return doc.Create.NewOpening(best, Coords.Local(ax, ay, z), Coords.Local(bx, by, z + 2.1));
         }
         catch (Exception ex) { why = ex.Message; return null; }
     }
 
     /// <summary>문 열림 확인용 평면 뷰: 'SF 지면' 레벨, 절단면을 지하 문 높이(복도 바닥 + 0.9m)에 둬야 문의 열림 호가 나온다.</summary>
-    static ViewPlan? CheckView(Document doc, Level ground, double corridorZ)
+    internal static ViewPlan? CheckView(Document doc, Level ground, double corridorZ)
     {
         const string name = "SF 지면 (시나리오 확인)";
         var vp = new FilteredElementCollector(doc).OfClass(typeof(ViewPlan)).Cast<ViewPlan>().FirstOrDefault(v => !v.IsTemplate && v.Name == name);
@@ -322,7 +337,7 @@ public class GenerateCommand : IExternalCommand
     }
 
     /// <summary>문짝이 열리는 쪽: 평면 기호의 호(열림 궤적) 중점이 Facing 쪽이면 +1, 반대면 −1. 확인 못 하면 가정값.</summary>
-    static int SwingSide(FamilyInstance inst, ViewPlan? view, out bool measured)
+    internal static int SwingSide(FamilyInstance inst, ViewPlan? view, out bool measured)
     {
         measured = false;
         if (view != null && inst.Location is LocationPoint lp)

@@ -114,6 +114,13 @@ public class ExportCommand : IExternalCommand
                 },
                 ["source"] = "Revit 반지하 자동 생성(테스트) — 실제 건물 구조 아님",
             };
+        var sb = ScenarioFromParams.Build(els[0].Document, webId);    // AI 판정·관리자 수정 결과 (FL_ 매개변수)
+        if (sb != null)
+        {
+            x.Scenario ??= new System.Text.Json.Nodes.JsonObject { ["source"] = "Revit 내보내기 (AI 판정·관리자 검토)" };
+            x.Scenario["scenario_b"] = sb;
+            x.Scenario["reviewed"] = els.OfType<Wall>().Any(w => SharedParams.Bool(w, "FL_관리자검토완료") == true);
+        }
         Check(x);
         return x;
     }

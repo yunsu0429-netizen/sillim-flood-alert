@@ -470,4 +470,18 @@ def scenario_delete_tests(x_admin_token: str | None = Header(default=None)):
     return {"deleted": len(tests), "backup": str(bak.relative_to(ROOT))}
 
 
+@app.post("/api/revit/analyze")
+async def revit_analyze(request: Request):
+    """Revit 애드인 'AI 판정': 사실 자료 → Claude 해석 → 코드 계산·검증 (src/revit/ai_judge.py).
+    이 컴퓨터(localhost)에서 온 요청만 받는다 — API 키는 이 서버의 .env에만 있다."""
+    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(403, "AI 판정은 이 컴퓨터에서만 요청할 수 있습니다")
+    facts = await request.json()
+    from src.revit import ai_judge
+    try:
+        return await asyncio.to_thread(ai_judge.analyze, facts)
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+
+
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
