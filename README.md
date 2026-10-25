@@ -35,6 +35,12 @@ http://localhost:5173 (네이버 키에 등록된 URL이 5173 포트라 포트�
   (`risk_model.district_gate`). 2023~2025 시험에서 서울시 침수경보보다 경보 6% 적게, 적중률 +10%p, CSI +21%
 - 아래 v0.1 설명의 4요소 점수·SWMM 지표면 계산은 그대로 쓰며, 계수만 v0.3 값으로 바뀌었다
 
+## 실내 침수·입력 점검·Revit 동기화 (상세 `docs/references.md` §12)
+- 실내 수위: 바깥 수위와 같다고 두지 않고, 입구를 넘는 유입량을 시간에 따라 쌓는다 (`src/engine/indoor.py`, 공간 사슬 모델).
+  건물별 실제 공간망은 `data/manual/spaces.json`(gid 기준), 없으면 가정 공간망(화면에 '가정' 표시). 등급 판정은 기존 방식 유지(시험에서 차이 없음)
+- 입력 이상치 점검(`src/engine/qc.py`): 강우계·하수관 값이 튀면 '확인 필요'로 표시만 하고 고치지 않음
+- Revit 2027 애드인(`revit-addin/`): 웹_ID(gid)로 웹 ↔ Revit 건물·공간망 가져오기/내보내기 — `revit-addin/README.md`
+
 ## 위험 계산 (모델 v0.1-prototype, `basement_flood_risk_logic_prototype.md` §1–23)
 `src/engine/risk_model.py`, 계수·임계값은 `config/settings.yaml`의 `risk_model` (모두 보정 전 가정값)
 1. 강우: 신림P·관악구청 10분 강우 → P10·P30·P60·P180, I10·I30·I60. 미래는 관측+기상청 초단기예보(재생은 이후 값)

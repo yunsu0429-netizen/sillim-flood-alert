@@ -109,7 +109,9 @@ def live_refresh(live, lock, max_age_min=10):
         if live.snap is None or getattr(live, "stale", False) or                 (datetime.now() - live.snap.t).total_seconds() > max_age_min * 60:
             live._fetch_live()
             live._fetch_forecast()
+            live.mirror_at = live.mirror_error = None          # 직접 수집이 되면 대체 자료 표시를 지운다
             if live.fetch_error or not live.series or live.forecast_info.get("error"):
+                live.direct_error = live.fetch_error or live.forecast_info.get("error") or "강우 자료 없음"
                 try:
                     load_mirror(live)
                 except Exception as e:
@@ -117,6 +119,10 @@ def live_refresh(live, lock, max_age_min=10):
             live._run_cycle(datetime.now())
             live.stale = False
     return live.snap
+
+
+ATTR_KO = {"area_m2": "면적", "floor_m": "바닥 높이", "height_m": "넘침 높이", "width_m": "입구 폭", "sill_m": "문턱",
+           "check_valve": "체크밸브", "drain_cda_m2": "배수구 크기", "position": "위치"}
 
 
 # ---------------------------------------------------------------- 화면
@@ -133,7 +139,12 @@ if mode == "실시간 강우":
     rt, snap = live, live_refresh(live, lock)
     st.sidebar.write(f"판정 {snap.t:%m/%d %H:%M} · 10분마다 갱신" + ("" if all(KEY_SIG) else " · 인증키 없음(샘플 자료)"))
     if getattr(live, "mirror_at", None):
-        st.sidebar.caption(f"자료: GitHub Actions 수집분 ({live.mirror_at[11:16]}) — 한국 공공 API가 이 서버의 직접 요청을 막아 대신 사용")
+        st.sidebar.caption(f"자료 출처: GitHub Actions 수집분 ({live.mirror_at[11:16]}) — 이 서버의 직접 요청 실패"
+                           f"({(getattr(live, 'direct_error', '') or '')[:60]})로 대신 사용")
+    elif getattr(live, "mirror_error", None):
+        st.sidebar.error(f"직접 수집도, GitHub Actions 수집분도 실패: {live.mirror_error}")
+    else:
+        st.sidebar.caption("자료 출처: 이 서버가 서울시·기상청 API에서 직접 수집")
     if st.sidebar.button("지금 다시 판정"):
         live.stale = True
         st.rerun()
@@ -145,6 +156,11 @@ else:
 
 eng = rt.engine
 rf = snap.ctx.rain[0]
+qc_flags = snap.ctx.meta.get("qc") or []
+if qc_flags:
+    with st.sidebar.expander(f"입력 자료 확인 필요 {len(qc_flags)}건 (자동 보정 안 함)"):
+        for f in qc_flags:
+            st.write(f"{f['ts'][11:16]} {'강우계' if f['kind'] == 'rain' else '하수관'} {f['id']}: {f['value']} — {f['reason']}")
 counts = eng.counts(snap.grades)
 c = st.columns(6)
 c[0].metric("판정 시각", f"{snap.t:%H:%M}")
@@ -207,8 +223,15 @@ with right:
             st.markdown(f"### {GRADE_KO[gr] if gr >= 0 else '판정 불가'}" + (f" {sc:.0f}점" if sc is not None else ""))
             st.dataframe(pd.DataFrame({"시점": ["지금"] + [f"+{h}분" for h in d["horizons"][1:]],
                                        "등급": [GRADE_KO[v] if v >= 0 else "-" for v in d["level"]],
-                                       "물깊이(cm)": [None if v is None else round(v * 100) for v in d["depth"]]}).T,
+                                       "바깥 물깊이(cm)": [None if v is None else round(v * 100) for v in d["depth"]],
+                                       "실내 수위(cm)": [None if v is None else round(v * 100) for v in d["indoor"]]}).T,
                          width="stretch")
+            info = eng.indoor_static(bid)
+            st.caption(f"실내 수위 = 입구로 들어온 물을 시간에 따라 쌓은 값 (반지하 바닥 기준, {info['source']}). "
+                       "바깥은 흘러 지나가고 실내는 빠져나갈 곳이 없어 바깥보다 깊어질 수 있음. "
+                       + ("가정값: " + ", ".join(f"{n['kind']}({'·'.join(ATTR_KO.get(x, x) for x in n['assumed'])})"
+                                             for n in info["nodes"] if n["assumed"])
+                          if any(n["assumed"] for n in info["nodes"]) else ""))
             st.markdown("**판정 근거**")
             for line in eng.reasons(snap, bid):
                 st.markdown(f"- {line}")

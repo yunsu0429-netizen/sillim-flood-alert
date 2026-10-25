@@ -123,6 +123,37 @@ risk_model:
                                   # 또는 개구부 초과 수심 > 0 (물이 문턱을 넘음)
   vulnerable:                     # 평상시 취약 건물: 등급 색 대신 지도 테두리로 표시 (정적 취약성 p_static 기준)
     top_pct: 10                   # 신림동 반지하 후보 중 상위 10%
+  indoor:                         # 실내 침수: 유입량 누적 + 공간 사슬 (src/engine/indoor.py, docs/references.md §12)
+    enabled: true
+    grade: false                  # true면 '개구부 초과 → 경고' 대신 '실내 수위 기준'으로 등급 (시험 결과 확인 후 결정, §12)
+    weir_cw: 1.84                 # 사각 위어 계수 m^0.5/s (SWMM 5 위어 기본 3.33 ft^0.5/s)
+    substeps: 10                  # 10분 단계를 1분씩 나눠 적분
+    report_depth_m: 0.10          # 화면 '실내 10cm 도달 예상 시각' 기준 (표시용)
+    high_m: 0.10                  # grade: true일 때 실내 수심 이 값 이상 → 최소 '경고'
+    very_high_m: 0.50             # grade: true일 때 → '위험'
+    spaces_path: data/manual/spaces.json   # 건물별 실제 공간망 (gid 기준). 없는 건물은 아래 가정 공간망
+    default:                      # ↓ 전부 가정값 — 화면에 '가정'으로 표시
+      area_ratio: 0.8             # 반지하 바닥면적 = 건물 외곽 면적 × 0.8 (벽·계단 제외 추정)
+      area_min_m2: 20
+      floor_m: -1.2               # 반지하 바닥 = 지면 아래 1.2m (지하층 정의: 지표까지 평균높이 ≥ 층높이 ½, 층고 2.4m 가정)
+      height_m: 2.4               # 넘침 높이 = 천장 (가정; 거실 반자높이 법정 최소 2.1m보다 약간 높게)
+      width_m: 1.0                # 입구 폭 (개구부 입력에 폭이 있으면 그 값)
+      sewer_drain: false          # 바닥배수구 역류 경로를 가정 공간망에 넣을지 (체크밸브 설치 여부 자료 없음 → 사용자 확인 전 끔)
+    sewer:
+      crown_cover_m: 1.0          # 하수관 관정 위 흙두께 (가정) → 하수 수면 = −1.0 + (U − 1)·H_crit (지면 기준)
+      drain_cda_m2: 0.003         # 바닥배수구 Cd·면적 (지름 80mm × 0.6)
+  qc:                             # 입력 이상치 점검 (src/engine/qc.py) — 표시만 하고 값을 고치지 않음
+    enabled: true
+    window_min: 180
+    rain_max_10min: 40            # 10분 40mm 이상 = 국내 10분 최다 기록 부근 (확인 필요)
+    spatial_min: 10               # 혼자 10분 10mm 이상인데
+    spatial_others_max: 1         # 다른 강우계 중앙값은 1mm 이하이고
+    spatial_ratio: 10             # 10배 넘게 차이
+    stuck_steps: 5                # 0 아닌 같은 값이 6번(1시간) 연속
+    range_hcrit: 3.0              # 수위 > 3 × 만관 수위
+    spike_m: 0.5                  # 0.5m 넘게 튀었다가
+    spike_window_min: 5           # 5분 안에 되돌아옴
+    max_items: 20
   levels: [20, 40, 70]            # MODERATE, HIGH, VERY_HIGH 시작 점수
   override:
     opening_very_high_m: 0.30
@@ -133,7 +164,7 @@ risk_model:
     levels: [70, 90]              # MEDIUM, HIGH 시작 점수
     elevation_quality: {dem90: 50, dem5: 90}
     rain_quality_replay: 80       # 재생 강우 = 기상청 AWS 10분 실측 3곳 거리가중 (가정 하이토그래프면 40)
-    opening_quality: {observed: 100, manual: 100, ai_estimate: 60, imputed: 30}
+    opening_quality: {observed: 100, manual: 100, spaces: 100, spaces_assumed: 40, ai_estimate: 60, imputed: 30}   # spaces = 공간망 입력(Revit·직접), spaces_assumed = 문턱이 가정값
     sewer_quality: {observed: 100, observed_hcrit_estimated: 50, missing: 0}
   alerts:
     pre_alert_level: 2            # 10~60분 예보에서 '경고'(HIGH) 이상이면 사전 경보

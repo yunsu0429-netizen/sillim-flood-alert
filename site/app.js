@@ -127,9 +127,9 @@ const redraw = () => {
 
 function flyTo(b) {
   const xs = b.p.map(p => p[0]), ys = b.p.map(p => p[1]);
-  const v = deckgl.getViewports()[0];
+  const v = deckgl.getViewports()[0];   // 링크로 바로 열면 첫 그리기 전이라 아직 없을 수 있음
   deckgl.setProps({initialViewState: {
-    bearing: v.bearing, maxPitch: 80, longitude: (Math.min(...xs) + Math.max(...xs)) / 2, latitude: (Math.min(...ys) + Math.max(...ys)) / 2,
+    bearing: v ? v.bearing : last3d.bearing, maxPitch: 80, longitude: (Math.min(...xs) + Math.max(...xs)) / 2, latitude: (Math.min(...ys) + Math.max(...ys)) / 2,
     zoom: 17.5, pitch: 60, transitionDuration: 1200, transitionInterpolator: new FlyToInterpolator(),
   }});
 }
@@ -181,6 +181,13 @@ function renderState(st) {
   } else {
     $('liveStatus').innerHTML = '';
   }
+  // 자료 출처 (조용히 다른 경로로 대체되지 않게 화면에 표시)
+  $('dataSource').textContent = mode === 'replay' ? '' : cfg.static
+    ? `자료 출처: GitHub Actions 10분 수집분${st.exported_at ? ` (${st.exported_at.slice(11, 16)} 내보냄)` : ''}`
+    : '자료 출처: 이 서버가 서울시·기상청 API에서 직접 수집';
+  const qc = st.qc || [];
+  $('qcBox').innerHTML = qc.length ? `<details><summary>입력 자료 확인 필요 ${qc.length}건 (값은 고치지 않음)</summary><ul class="reasons">${qc.map(f =>
+    `<li>${f.ts.slice(11, 16)} ${f.kind === 'rain' ? '강우계' : '하수관'} ${f.id}: ${f.value} — ${f.reason}</li>`).join('')}</ul></details>` : '';
   $('btnPlay').textContent = player.playing ? '일시정지' : '재생';
   const keys = ['낮음', '주의', '경고', '위험', '데이터 없음'];
   $('counts').innerHTML = keys.map((k, i) =>
@@ -231,6 +238,45 @@ function updateChart(st) {
 }
 
 // ---------- 상세 패널 ----------
+// 실내 침수: 바깥 물깊이와 따로, 입구로 들어온 물을 시간에 따라 쌓아 계산한 값 (src/engine/indoor.py)
+const ENTRY_KO = {surface: '지표수 입구', sewer: '하수 역류 입구', none: ''};
+const ATTR_KO = {area_m2: '면적', floor_m: '바닥 높이', height_m: '넘침 높이', width_m: '입구 폭', sill_m: '문턱',
+  check_valve: '체크밸브', drain_cda_m2: '배수구 크기'};
+function indoorBox(d) {
+  const I = d.indoor;
+  if (!I || !I.depth_m) return '';
+  const cm = v => (v == null ? '-' : `${Math.round(v * 100)}cm`);
+  const m3 = v => (v == null ? '-' : `${v.toFixed(1)}㎥`);
+  const last = I.depth_m.length - 1, out0 = d.prediction?.ground_flood_depth_m?.[0];
+  const when = I.t_report_min == null ? `60분 안 실내 ${cm(I.report_depth_m)} 도달 예상 없음`
+    : I.t_report_min === 0 ? `<b style="color:#b42318">지금 실내 ${cm(I.report_depth_m)} 이상</b>`
+    : `<b>약 ${I.t_report_min}분 뒤 실내 ${cm(I.report_depth_m)} 도달 예상</b>`;
+  const node = n => {
+    const parts = [];
+    if (n.entry !== 'none') parts.push(`${ENTRY_KO[n.entry]}${n.sill_m != null ? ` · 문턱 ${cm(n.sill_m)}` : ''}${n.width_m != null ? ` · 폭 ${n.width_m}m` : ''}` +
+      (n.entry === 'sewer' ? ` · 체크밸브 ${n.check_valve == null ? '모름' : n.check_valve ? '있음' : '없음'}` : '') +
+      (n.barrier_m ? ` · 차수판 ${cm(n.barrier_m)}` : ''));
+    if (n.storage) parts.push(`물이 쌓이는 칸 · 면적 ${n.area_m2}㎡ · 바닥 지면 ${cm(n.floor_m)} · ` +
+      (n.next ? `${cm(n.height_m)} 차면 다음 칸으로` : `최대 ${cm(n.height_m)} (천장)`));
+    else if (n.entry === 'none') parts.push('통과 공간');
+    const nx = I.nodes.find(m => m.id === n.next);
+    const asm = (n.assumed || []).map(a => ATTR_KO[a] || a);
+    return `<li><b>${n.kind || n.id}</b>${n.occupied ? ' (사는 곳)' : ''}: ${parts.join(' · ')}${nx ? ` → ${nx.kind || nx.id}` : ''}` +
+      (asm.length ? ` <span class="tag-assumed" title="실측 자료가 없어 가정한 값">가정: ${asm.join(', ')}</span>` : '') + '</li>';
+  };
+  return `<div class="box"><b>실내 침수 (들어온 물 누적)</b>
+    <div class="small" style="margin:4px 0">${when}</div>
+    <dl>
+      <dt>실내 수위</dt><dd>지금 ${cm(I.depth_m[0])} → 60분 뒤 ${cm(I.depth_m[last])} <span class="muted small">(반지하 바닥 기준)</span></dd>
+      <dt>바깥 물깊이</dt><dd>지금 ${cm(out0)} <span class="muted small">(지면 기준) — 바깥은 흘러 지나가고 실내는 쌓이므로 같지 않음</span></dd>
+      ${I.protected_depth_m ? `<dt>차수판 세우면</dt><dd>지금 ${cm(I.protected_depth_m[0])} → 60분 뒤 ${cm(I.protected_depth_m[last])}</dd>` : ''}
+      <dt>들어온 물</dt><dd>지표수 ${m3(I.vol_surface_m3?.[0])} · 하수 역류 ${m3(I.vol_sewer_m3?.[0])} <span class="muted small">(최근 6시간 누적)</span></dd>
+    </dl>
+    <div class="small"><b>공간망</b> <span class="muted">${I.source}</span></div>
+    <ul class="reasons">${I.nodes.map(node).join('')}</ul>
+    ${I.grade ? '' : '<div class="muted small">등급은 아직 기존 방식(개구부 초과)으로 정합니다 — 실내 수위는 참고 표시.</div>'}</div>`;
+}
+
 async function select(bid, fly = true) {
   selected = buildings[bid];
   redraw();
@@ -276,6 +322,7 @@ async function loadDetail(bid) {
         <dt>점수 구성</dt><dd class="small">개구부 ${d.components.opening[0] ?? '-'} · 하수관 ${d.components.sewer[0] ?? '-'} · 강우 ${d.components.rain[0] ?? '-'} · 지형 ${d.components.terrain[0] ?? '-'}</dd>
       </dl>` : '<span class="muted">반지하 후보 아님</span>'}
     <ul class="reasons">${d.reasons.map(r => `<li>${r}</li>`).join('')}</ul>
+    ${d.is_banjiha ? indoorBox(d) : ''}
     ${tl}
     <dl>
       <dt>용도</dt><dd>${d.use || '-'} · ${d.structure || ''}</dd>

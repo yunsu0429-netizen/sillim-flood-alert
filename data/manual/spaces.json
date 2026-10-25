@@ -1,0 +1,19 @@
+{
+  "_설명": "건물별 실제 공간망 (src/engine/indoor.py). 키 = 건물 고유 ID(gid, 건물통합정보 A1) — 배열 순서(bid)는 데이터를 다시 만들면 바뀌므로 쓰지 않는다. Revit 애드인 '내보내기'가 이 파일을 갱신한다. 노드 속성: kind(이름표, 계산에 안 씀) · storage(물이 쌓이는 칸) · next(넘친 물이 가는 노드) · entry(none/surface/sewer) · sill_m(지면 기준 문턱) · width_m · barrier_m(차수판 높이, 있을 때만) · check_valve · area_m2 · floor_m(지면 기준 바닥, 음수) · height_m(이 높이까지 차면 next로) · occupied(실내 수위로 보여줄 칸) · assumed(가정값인 속성 목록)",
+  "buildings": {
+    "1983193398804417340300000000": {
+      "jibun": "419-1",
+      "source": "시범 입력: 개구부는 data/manual/openings.csv(study1 카카오 스트리트뷰 추정), 실내 치수는 가정 — 현장 실측 아님",
+      "nodes": [
+        {"id": "door", "kind": "출입구(보도 → 계단)", "entry": "surface", "sill_m": 0.0, "width_m": 1.2, "next": "stair",
+         "assumed": []},
+        {"id": "stair", "kind": "계단실", "storage": true, "area_m2": 3.0, "floor_m": -1.2, "height_m": 0.05, "next": "unit",
+         "assumed": ["area_m2", "floor_m", "height_m"]},
+        {"id": "window", "kind": "창문", "entry": "surface", "sill_m": 0.14, "width_m": 2.3, "next": "unit",
+         "assumed": []},
+        {"id": "unit", "kind": "반지하 세대", "storage": true, "occupied": true, "area_m2": 118.0, "floor_m": -1.2,
+         "height_m": 2.4, "assumed": ["area_m2", "floor_m", "height_m"]}
+      ]
+    }
+  }
+}

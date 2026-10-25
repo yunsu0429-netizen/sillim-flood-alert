@@ -55,8 +55,25 @@ async def lifespan(app: FastAPI):
     if not settings.admin_token:
         log.warning("ADMIN_TOKEN 미설정 → 개구부 입력이 누구에게나 열려 있습니다 (공개 배포 시 설정 필요)")
     task = asyncio.create_task(live.loop())
+    watch = asyncio.create_task(_watch_spaces())
     yield
     task.cancel()
+    watch.cancel()
+
+
+async def _watch_spaces(every_s: int = 20):
+    """data/manual/spaces.json(Revit 내보내기 → src.revit.sync ingest)이 바뀌면 서버 재시작 없이 반영."""
+    while True:
+        await asyncio.sleep(every_s)
+        try:
+            if live.engine.reload_spaces_if_changed():
+                log.info("spaces.json 변경 감지 → 실시간 다시 판정")
+                await asyncio.to_thread(live._run_cycle, datetime.now())
+            if replay_rt.engine.reload_spaces_if_changed():
+                log.info("spaces.json 변경 감지 → 2022-08-08 재생 다시 계산")
+                threading.Thread(target=replay_rt.recompute, daemon=True).start()
+        except Exception:
+            log.exception("spaces.json 다시 읽기 실패 — 이전 공간망으로 계속")
 
 
 def _seed_openings():
@@ -199,7 +216,8 @@ def state(mode: str = "live", step: int = 0):
                         "imputed_sill_m": _num(rt.engine.model.imputed["sill"], 2) if rt.engine.model.imputed else None},
            "sewer": _sewer_summary(rt, s),
            "vulnerable": [int(b) for b in np.flatnonzero(rt.engine.vulnerable)],
-           "vulnerable_top_pct": (rt.p["risk_model"].get("vulnerable") or {}).get("top_pct", 10)}
+           "vulnerable_top_pct": (rt.p["risk_model"].get("vulnerable") or {}).get("top_pct", 10),
+           "qc": s.ctx.meta.get("qc", [])}
     if mode == "live":
         last_obs = live.series[-1][0] if live.series else None
         out["sim_time"] = datetime.now().isoformat(timespec="seconds")
@@ -271,6 +289,10 @@ def building(bid: int, mode: str = "live", step: int = 0):
                        "ground_flood_depth_m": d["depth"], "opening_excess_depth_m": d["opening_excess"],
                        "protected_excess_depth_m": d["protected_excess"], "sewer_utilization": d["util"]},
         "components": d["components"],
+        "indoor": rt.engine.indoor_static(bid) | {
+            "depth_m": d["indoor"], "protected_depth_m": d["indoor_protected"] if m.barrier[bid] > 0 else None,
+            "t_report_min": d["t_indoor"] if d["t_indoor"] >= 0 else None,
+            "vol_surface_m3": d["indoor_vol_surface"], "vol_sewer_m3": d["indoor_vol_sewer"]},
         "opening": {"sill_m": _num(m.sill[bid], 2), "barrier_m": _num(m.barrier[bid], 2), "quality": oq,
                     "imputed_from": m.imputed["n"] if oq == "imputed" and m.imputed else None},
         "sewer": sewer,

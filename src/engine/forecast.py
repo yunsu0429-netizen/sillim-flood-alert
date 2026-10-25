@@ -15,6 +15,8 @@ from src.engine.risk_model import (LEVELS_KO, Context, RiskModel, official_rule,
 from src.sources.sewer_api import REPLAY_CSV
 
 _TO5186 = pyproj.Transformer.from_crs(4326, 5186, always_xy=True)
+GATE_LABEL = {"seoul2023": "침수예보: 1시간 55mm 또는 15분 20mm 초과",
+              "seoul2026": "침수경보: 1시간 50mm+3시간 90mm 또는 1시간 72mm"}
 EVENT_MAX_LABEL = "2022-08-08 최고수위"
 
 
@@ -27,6 +29,28 @@ def event_max_levels() -> dict:
             for r in csv.DictReader(f):
                 out[r["station"]] = max(out.get(r["station"], 0.0), float(r["level_m"]))
     return out
+
+
+def _r(v, nd=None) -> int:
+    """화면 숫자 반올림 — 공개 웹(JS Math.round, 0.5 올림)과 같게. nd: 공개 웹이 받는 자릿수로 먼저 맞춤
+    (서버와 공개 웹이 같은 값을 같은 방식으로 반올림해야 근거 문구가 같다, tests/test_static_parity.py)."""
+    if nd is not None:
+        v = round(float(v), nd)
+    return int(np.floor(v + 0.5))
+
+
+def indoor_reason(indoor, depth, custom: bool) -> list[str]:
+    """실내 수위 사유 한 줄 (공개 웹 static-adapter.js의 같은 이름 함수와 문구를 맞출 것 — tests/test_static_parity.py)."""
+    if not indoor or indoor[0] is None:
+        return []
+    now, end = indoor[0], indoor[-1]
+    if max(now, end or 0) <= 0:
+        return []
+    src = "입력된 공간망" if custom else "가정 공간망"
+    out = f"실내 예상 수위({src}) 지금 {_r(now * 100)}cm → 60분 뒤 {_r((end or 0) * 100)}cm"
+    if depth and depth[0] is not None and now > depth[0]:
+        out += f" — 바깥 물깊이 {_r(depth[0] * 100)}cm보다 깊음 (들어온 물이 빠지지 못하고 쌓임)"
+    return [out]
 
 
 @dataclass
@@ -61,6 +85,7 @@ class RiskEngine:
         self.vulnerable = np.zeros(len(self.static), dtype=bool)
         self.p_static = np.full(len(self.static), np.nan)
         self.model.delta = self._load_static_prior()
+        self.model.spaces = self._load_spaces()
         self.horizons = list(self.cfg["horizons_min"])
         self._cur = np.full(len(self.static), -1)
         self._below = np.full(len(self.static), np.nan)
@@ -113,6 +138,49 @@ class RiskEngine:
         self.p_static = p
         return np.clip(self.static.gid.map(d.delta).fillna(0).to_numpy(dtype=float), -lim, lim)
 
+    def _load_spaces(self) -> dict:
+        """data/manual/spaces.json — 건물 고유 ID(gid)별 실제 공간망 (Revit 애드인 내보내기 또는 직접 입력).
+        잘못된 공간망은 건너뛰고 경고만 남긴다 (가정 공간망으로 계산)."""
+        import json
+        import logging
+        from src.config import ROOT
+        from src.engine import indoor
+        log = logging.getLogger(__name__)
+        path = self.spaces_path()
+        self._spaces_mtime = path.stat().st_mtime if path.exists() else None
+        if not path.exists() or "gid" not in self.static:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        by_gid = dict(zip(self.static.gid.astype(str), self.static.bid.astype(int)))
+        out = {}
+        for gid, b in (data.get("buildings") or {}).items():
+            bid = by_gid.get(str(gid))
+            if bid is None:
+                log.warning("spaces.json 건물 %s (%s) 이 건물 목록에 없음", gid, b.get("jibun"))
+                continue
+            try:
+                indoor.build(b["nodes"])
+            except (KeyError, ValueError) as e:
+                log.warning("spaces.json 건물 %s 공간망 오류 → 가정 공간망 사용: %s", gid, e)
+                continue
+            out[bid] = {"nodes": b["nodes"], "source": b.get("source"), "jibun": b.get("jibun")}
+        return out
+
+    def spaces_path(self):
+        from src.config import ROOT
+        return ROOT / ((self.cfg.get("indoor") or {}).get("spaces_path") or "data/manual/spaces.json")
+
+    def reload_spaces_if_changed(self) -> bool:
+        """spaces.json이 바뀌었으면(Revit 내보내기 → ingest) 다시 읽고 개구부까지 다시 적용. 바뀌었으면 True.
+        서버를 다시 켜지 않아도 다음 판정부터 반영된다."""
+        path = self.spaces_path()
+        mtime = path.stat().st_mtime if path.exists() else None
+        if mtime == getattr(self, "_spaces_mtime", None):
+            return False
+        self.model.spaces = self._load_spaces()
+        self.set_openings(getattr(self, "_opening_rows", []))
+        return True
+
     def _load_arx(self) -> dict:
         """C. 수위계별 ARX 계수 (src/calibration/sewer_forecast.py 결과). 없으면 빈 dict → 지속 예측."""
         import json
@@ -133,7 +201,10 @@ class RiskEngine:
             return q["dem90"]
 
     def set_openings(self, rows: list[dict]):
-        """DB 개구부 행 → 건물별 가장 낮은 문턱. 없는 건물은 입력된 건물들의 평균으로 대체."""
+        """DB 개구부 행 → 건물별 가장 낮은 문턱. 없는 건물은 입력된 건물들의 평균으로 대체.
+        spaces.json(Revit 내보내기)에 지표수 입구가 있는 건물은 그 입구들 중 가장 낮은 문턱·폭·차수판을 쓴다
+        → Revit에서 고친 값이 실내 수위뿐 아니라 '물이 문턱을 넘음' 판정과 등급에도 반영된다."""
+        self._opening_rows = list(rows)
         per = {}
         for r in rows:
             if r.get("sill_above_ground_m") is None or r["bid"] < 0 or r["bid"] >= len(self.static):
@@ -142,7 +213,16 @@ class RiskEngine:
             cur = per.get(b)
             if cur is None or r["sill_above_ground_m"] < cur["sill"]:
                 per[b] = {"sill": r["sill_above_ground_m"], "barrier": r.get("barrier_m") or 0.0,
-                          "quality": r.get("quality") or "manual", "source": r.get("source")}
+                          "width": r.get("width_m"), "quality": r.get("quality") or "manual", "source": r.get("source")}
+        for b, sp in (self.model.spaces or {}).items():
+            ent = [d for d in sp["nodes"] if d.get("entry") == "surface" and d.get("sill_m") is not None]
+            if not ent:
+                continue
+            low = min(ent, key=lambda d: float(d["sill_m"]))
+            measured = "sill_m" not in (low.get("assumed") or [])
+            per[b] = {"sill": float(low["sill_m"]), "barrier": float(low.get("barrier_m") or 0.0),
+                      "width": low.get("width_m"), "quality": "spaces" if measured else "spaces_assumed",
+                      "source": sp.get("source")}
         imputed = None
         if per:
             imputed = {"sill": float(np.mean([v["sill"] for v in per.values()])), "n": len(per)}
@@ -257,6 +337,10 @@ class RiskEngine:
     def compute(self, t: datetime, rain_obs, rain_forecast, sewer_obs: dict, rain_quality: float,
                 live: bool, gauge_obs: dict | None = None) -> Snapshot:
         ctx = self.context(t, rain_obs, rain_forecast, sewer_obs, rain_quality, live, gauge_obs)
+        from src.engine import qc
+        hc = {s_["station"]: float(self.h_crit[j]) for j, s_ in enumerate(self.stations)}
+        past = {k: [x for x in v if x[0] <= t] for k, v in (gauge_obs or {}).items()}
+        ctx.meta["qc"] = qc.check(t, past, sewer_obs, hc, self.cfg.get("qc"))
         r = self.model.compute(ctx)
         grades = self._hysteresis(r["level"][0], r["score"][0], t)
         return Snapshot(t, ctx, r["score"][0], grades, r["level"].astype(np.int8), r["t_flood"].astype(np.int16),
@@ -293,7 +377,29 @@ class RiskEngine:
                 "util": g("util"), "h_pred": g("h_pred"), "rain60": g("rain60"),
                 "components": {k: g(f"s_{k}") for k in ("opening", "sewer", "rain", "terrain")},
                 "t_flood": int(r["t_flood"][0]), "t_protected": int(r["t_protected"][0]),
+                "indoor": g("indoor"), "indoor_protected": g("indoor_protected"),
+                "indoor_vol_surface": g("indoor_vol_surface"), "indoor_vol_sewer": g("indoor_vol_sewer"),
+                "t_indoor": int(r["t_indoor"][0]),
                 "confidence": int(r["confidence"][0]), "rise30": None if np.isnan(r["rise30"][0]) else float(r["rise30"][0])}
+
+    def indoor_static(self, bid: int) -> dict:
+        """건물 상세용 공간망 요약 (실시간 API·공개 웹 내보내기 공용)."""
+        nodes, src = self.model.indoor_nodes(bid)
+        keys = ("sill_m", "width_m", "area_m2", "floor_m", "height_m", "barrier_m", "drain_cda_m2")
+
+        def num(v):
+            v = float(np.asarray(v).reshape(-1)[0]) if v is not None else None
+            return None if v is None or np.isnan(v) else round(v, 3)
+        out = []
+        for d in nodes:
+            o = {"id": d["id"], "kind": d.get("kind", ""), "storage": bool(d.get("storage")),
+                 "entry": d.get("entry", "none"), "next": d.get("next"), "occupied": bool(d.get("occupied")),
+                 "check_valve": d.get("check_valve"), "assumed": list(d.get("assumed", []))}
+            o.update({k: num(d.get(k)) for k in keys if d.get(k) is not None})
+            out.append(o)
+        ic = self.cfg.get("indoor") or {}
+        return {"source": src, "custom": bid in self.model.spaces, "nodes": out,
+                "report_depth_m": ic.get("report_depth_m", 0.1), "grade": bool(ic.get("grade"))}
 
     def station_of(self, bid: int):
         j = int(self.st_idx[bid])
@@ -306,7 +412,7 @@ class RiskEngine:
         if rf is None:
             out.append("최근 60분 강우 자료가 부족함 → 강우 점수 제외 (0으로 간주하지 않음)")
         else:
-            out.append(f"최근 60분 강우 {rf['P60']:.0f}mm, 30분 강도 {rf['I30']:.0f}mm/h")
+            out.append(f"최근 60분 강우 {_r(rf['P60'], 1)}mm, 30분 강도 {_r(rf['I30'], 1)}mm/h")
         st = self.station_of(bid)
         if st is None:
             out.append(f"반경 {self.cfg['sewer']['station_radius_m']}m 안 하수관 수위계 없음 → 하수관 점수 제외")
@@ -316,20 +422,20 @@ class RiskEngine:
             if f is None:
                 out.append(f"수위계 {s['station']}({dist:.0f}m) 최근 자료 없음 → 하수관 점수 제외")
             else:
-                rise = f"{f['rise30'] * 100:+.1f}cm/분" if f["rise30"] is not None else "상승속도 모름"
+                rise = f"{round(f['rise30'] * 100, 2):+.1f}cm/분" if f["rise30"] is not None else "상승속도 모름"
                 out.append(f"하수관 {s['station']}({dist:.0f}m) 수위 {f['H0']:.2f}m ({rise}), "
-                           f"관 용량 대비 {d['util'][0] * 100:.0f}% (기준 {self.h_crit[j]:.2f}m: {self.h_crit_src[j]})"
+                           f"관 용량 대비 {_r(round(float(snap.ctx.util[0][j]), 2) * 100)}% (기준 {round(float(self.h_crit[j]), 2):.2f}m: {self.h_crit_src[j]})"
                            if d["util"][0] is not None else f"하수관 {s['station']} 수위 {f['H0']:.2f}m")
         if d["depth"][0] is not None:
-            out.append(f"추정 지표면 물깊이 {d['depth'][0] * 100:.0f}cm, 개구부 초과 {d['opening_excess'][0] * 100:.0f}cm")
+            out.append(f"추정 지표면 물깊이 {_r(d['depth'][0] * 100)}cm, 개구부 초과 {_r((d['opening_excess'][0] or 0) * 100)}cm")
+        out.extend(indoor_reason(d["indoor"], d["depth"], int(bid) in self.model.spaces))
         rel = self.static.iloc[bid].rel_elev_m
         if not np.isnan(rel):
-            out.append(f"주변 300m 평균보다 {abs(rel):.1f}m {'낮음' if rel < 0 else '높음'}")
+            out.append(f"주변 300m 평균보다 {abs(round(float(rel), 1)):.1f}m {'낮음' if rel < 0 else '높음'}")
         dg = self.cfg.get("district_gate") or {}
         if dg.get("enabled"):
             g = snap.ctx.gate
-            rule = {"seoul2023": "침수예보: 1시간 55mm 또는 15분 20mm 초과",
-                    "seoul2026": "침수경보: 1시간 50mm+3시간 90mm 또는 1시간 72mm"}
+            rule = GATE_LABEL
             if g is None:
                 out.append("자치구 강우량계 자료 없음 → 자치구 기준 없이 건물 기준만으로 판정")
             else:
@@ -340,13 +446,13 @@ class RiskEngine:
             top = (self.cfg.get("vulnerable") or {}).get("top_pct", 10)
             out.append(f"평상시 취약 건물 (과거 침수·저지대·침수예상도 기준 신림동 반지하 상위 {top:g}%) — 비가 오면 먼저 확인할 곳")
         wm = self.cfg.get("watch_min")
-        if wm and (rf is None or rf["P60"] < wm["rain60_mm"]) and int(snap.grades[bid]) <= 0:
+        if wm and (rf is None or round(rf["P60"], 1) < wm["rain60_mm"]) and int(snap.grades[bid]) <= 0:
             out.append(f"60분 강우 {wm['rain60_mm']:g}mm 미만·하수관 {wm['sewer_util'] * 100:.0f}% 미만이라 등급을 띄우지 않음 (비·물이 있을 때만 주의 이상)")
-        dl = float(self.model.delta[bid])
+        dl = round(float(self.model.delta[bid]), 1)
         sh = float(dg.get("theta_shift", 0)) if dg.get("enabled") and snap.ctx.gate is not None else 0.0
         if dl or sh:
-            out.append(f"건물 취약성(과거 침수·지형·구조·침수예상도) 반영 경고 기준 {self.cfg['levels'][1] + dl:.0f}점"
-                       + (f", 구 발령 중 경고 판정 기준 {self.cfg['levels'][1] + dl + sh:.0f}점" if sh else ""))
+            out.append(f"건물 취약성(과거 침수·지형·구조·침수예상도) 반영 경고 기준 {_r(self.cfg['levels'][1] + dl)}점"
+                       + (f", 구 발령 중 경고 판정 기준 {_r(self.cfg['levels'][1] + dl + sh)}점" if sh else ""))
         return out
 
     def counts(self, grades: np.ndarray) -> dict:

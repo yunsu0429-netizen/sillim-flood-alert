@@ -124,6 +124,13 @@ def surface_depth(sewer_excess, rain_intensity, lowland, cfg):
     return np.maximum(0.0, water + low)
 
 
+def indoor_trigger(indoor_depth, ic: dict, ov: dict):
+    """indoor.grade = true일 때 classify의 '개구부 초과' 자리에 넣을 값: 실내 high_m 이상 → 경고, very_high_m 이상 → 위험."""
+    d = np.nan_to_num(np.asarray(indoor_depth, dtype=float))
+    return np.where(d >= ic.get("very_high_m", 0.5), ov["opening_very_high_m"],
+                    np.where(d >= ic.get("high_m", 0.1), 1e-6, 0.0))
+
+
 def excess_over(depth, sill):
     """§10–12 max(0, W − Z) 를 지면 기준으로: max(0, depth − 문턱높이)."""
     return np.maximum(0.0, np.asarray(depth, dtype=float) - np.asarray(sill, dtype=float))
@@ -240,13 +247,18 @@ class RiskModel:
         self.st_idx = station_index           # 건물별 수위계 번호 (-1 = 반경 안에 없음)
         self.st_dist = station_dist
         self.dem_quality = dem_quality
+        geom = static.geometry if "geometry" in static else None
+        self.footprint = (geom.area.to_numpy(dtype=float) if geom is not None and getattr(geom, "crs", None)
+                          and geom.crs.is_projected else np.full(self.n, np.nan))
+        self.spaces: dict[int, dict] = {}         # bid → 실제 공간망 {nodes, source} (data/manual/spaces.json)
         self.set_openings({}, None)
 
     # ---- 개구부
     def set_openings(self, per_bid: dict, imputed: dict | None):
-        """per_bid: bid → {sill, barrier, quality, source}. 없는 건물은 imputed(평균 대체값)."""
+        """per_bid: bid → {sill, barrier, width, quality, source}. 없는 건물은 imputed(평균 대체값)."""
         self.sill = np.full(self.n, np.nan)
         self.barrier = np.zeros(self.n)
+        self.op_width = np.full(self.n, np.nan)
         self.op_quality = np.array(["none"] * self.n, dtype=object)
         if imputed:
             self.sill[:] = imputed["sill"]
@@ -255,6 +267,7 @@ class RiskModel:
         for bid, o in per_bid.items():
             self.sill[bid] = o["sill"]
             self.barrier[bid] = o.get("barrier") or 0.0
+            self.op_width[bid] = o.get("width") or np.nan
             self.op_quality[bid] = o["quality"]
         self.imputed = imputed
 
@@ -269,20 +282,24 @@ class RiskModel:
         shape = (H, len(sel))
         out = {k: np.full(shape, np.nan) for k in
                ("score", "depth", "opening_excess", "protected_excess", "util", "h_pred", "rain60",
-                "s_opening", "s_sewer", "s_rain", "s_terrain")}
+                "s_opening", "s_sewer", "s_rain", "s_terrain", "indoor", "indoor_protected",
+                "indoor_vol_surface", "indoor_vol_sewer")}
         level = np.full(shape, -1, dtype=int)
         rise30 = np.array([ctx.station_feat[s]["rise30"] if s >= 0 and ctx.station_feat[s] and
                            ctx.station_feat[s]["rise30"] is not None else np.nan for s in st])
         t_terrain = terrain_score(self.rel[sel], c["scores"]["terrain"])
-        swmm_depth = self._swmm_depth(ctx, sel, st, has_st)
+        surf = self._swmm_depth(ctx, sel, st, has_st)
+        swmm_depth = None if surf is None else surf[0]
+        ind = self._indoor(ctx, sel, surf)
         for k, h in enumerate(ctx.horizons):
             rf = ctx.rain[h]
             util = np.where(has_st, ctx.util[k][np.maximum(st, 0)], np.nan) if len(ctx.station_ids) else np.full(len(sel), np.nan)
             hp = np.where(has_st, ctx.h_pred[k][np.maximum(st, 0)], np.nan) if len(ctx.station_ids) else np.full(len(sel), np.nan)
             hc = np.where(has_st, ctx.h_crit[np.maximum(st, 0)], np.nan) if len(ctx.station_ids) else np.full(len(sel), np.nan)
             sewer_ex = np.maximum(0.0, hp - hc)
-            if rf is None and np.all(np.isnan(util)):
-                continue                                             # 강우도 하수관도 없으면 판정 불가
+            # 강우도 하수관도 없으면 그 건물은 판정 불가 — 건물마다 따로 정한다 (전에는 '선택한 건물 전부'에 없을 때만
+            # 건너뛰어, 한 동만 계산하는 상세 화면과 전체 계산의 결과가 달랐다; tests/test_static_parity.py가 찾음)
+            nodata = np.isnan(util) if rf is None else np.zeros(len(sel), dtype=bool)
             intensity = rf["I30"] if rf else 0.0
             if swmm_depth is not None:
                 depth = swmm_depth[:, ctx.surface_series["h_index"][k]]
@@ -290,21 +307,29 @@ class RiskModel:
                 depth = surface_depth(sewer_ex, intensity, self.lowland[sel], c["surface"])
             ex = excess_over(depth, self.sill[sel])
             pex = excess_over(depth, self.sill[sel] + self.barrier[sel])
+            if ind is not None:
+                j = ctx.surface_series["h_index"][k]
+                for key in ("indoor", "indoor_protected", "indoor_vol_surface", "indoor_vol_sewer"):
+                    out[key][k] = ind[key][:, j]
+            trig = ex                                                    # 경고 강제 조건: 물이 문턱을 넘음
+            if ind is not None and (c.get("indoor") or {}).get("grade"):
+                trig = indoor_trigger(out["indoor"][k], c["indoor"], c["override"])
             r60 = rf["P60"] if rf else np.nan
             comps = {"opening": opening_score(ex),
                      "sewer": sewer_score(util, c["scores"]["sewer"]),
                      "rain": np.full(len(sel), rain_score(r60, c["scores"]["rain60"]) if rf else np.nan),
                      "terrain": t_terrain}
             score = weighted_score(comps, c["weights"])
-            score = np.where(self.banjiha[sel], score, np.nan)
-            lv = classify(score, np.where(self.banjiha[sel], ex, np.nan), c["levels"], c["override"],
+            score = np.where(self.banjiha[sel] & ~nodata, score, np.nan)
+            lv = classify(score, np.where(self.banjiha[sel], trig, np.nan), c["levels"], c["override"],
                           rise30, np.full(len(sel), r60), offset=self.delta[sel])
             dg = c.get("district_gate") or {}
             if dg.get("enabled") and ctx.gate is not None:
-                lv_g = classify(score, np.where(self.banjiha[sel], ex, np.nan), c["levels"], c["override"],
+                lv_g = classify(score, np.where(self.banjiha[sel], trig, np.nan), c["levels"], c["override"],
                                 rise30, np.full(len(sel), r60), offset=self.delta[sel] + dg.get("theta_shift", 0))
                 lv = gate_levels(lv_g, lv, bool(ctx.gate[k]))
-            lv = apply_watch_min(lv, np.full(len(sel), r60), util, ex, c.get("watch_min"))
+            lv = apply_watch_min(lv, np.full(len(sel), r60), util, np.maximum(ex, np.nan_to_num(trig)),
+                                 c.get("watch_min"))
             out["score"][k], out["depth"][k], out["opening_excess"][k] = score, depth, ex
             out["protected_excess"][k], out["util"][k], out["h_pred"][k] = pex, util, hp
             out["rain60"][k] = r60
@@ -314,12 +339,15 @@ class RiskModel:
         out["level"] = level
         out["t_flood"] = self._first(out["opening_excess"], ctx.horizons)
         out["t_protected"] = self._first(out["protected_excess"], ctx.horizons)
+        rd = (c.get("indoor") or {}).get("report_depth_m", 0.1)
+        out["t_indoor"] = self._first((np.nan_to_num(out["indoor"], nan=0) >= rd).astype(float), ctx.horizons)
         out["confidence"] = self._confidence(ctx, sel)
         out["rise30"] = rise30
         return out
 
     def _swmm_depth(self, ctx: Context, sel, st, has_st):
-        """SWMM 수식으로 판정 시각 전 warmup부터 +60분까지 적분 → [건물, 단계] 지표면 수심. 해당 없으면 None."""
+        """SWMM 수식으로 판정 시각 전 warmup부터 +60분까지 적분 → ([건물, 단계] 지표면 수심, 이용률 [건물, 단계],
+        H_crit [건물]). 해당 없으면 None."""
         ss = ctx.surface_series
         if self.cfg["surface"].get("method") != "swmm" or not ss:
             return None
@@ -335,7 +363,59 @@ class RiskModel:
         if m.any():
             out[m] = swmm_surface.simulate(self.cfg["surface"], ss["rain_mm"], ss["dt_min"], util[m], hc[m],
                                            self.slope[sel][m], self.lowland[sel][m])
-        return out
+        return out, util, hc
+
+    def indoor_nodes(self, b: int, deployed: bool = False) -> tuple[list[dict], str]:
+        """건물 b의 공간망 (실제 입력이 있으면 그것, 없으면 가정 공간망)과 출처.
+        deployed = 차수판을 세운 경우 (차수판이 있는 입구만 해당)."""
+        from src.engine import indoor
+        if b in self.spaces:
+            sp = self.spaces[b]
+            nodes = [dict(d, barrier=bool(d.get("barrier_m")) and deployed) for d in sp["nodes"]]
+            return nodes, sp.get("source") or "공간망 입력"
+        ic = self.cfg["indoor"]
+        w = self.op_width[b] if not np.isnan(self.op_width[b]) else ic["default"]["width_m"]
+        nodes = indoor.default_nodes(ic, self.sill[b], self.barrier[b], w, self.footprint[b], deployed)
+        if not np.isnan(self.op_width[b]):
+            nodes[0]["assumed"] = []
+        return nodes, "가정 공간망 (실내 자료 없음)"
+
+    def _indoor(self, ctx: Context, sel, surf):
+        """실내 수심 (유입량 누적, src/engine/indoor.py). 가정 공간망 건물은 한꺼번에, 입력된 공간망은 건물마다.
+        → {indoor, indoor_protected, indoor_vol_surface, indoor_vol_sewer: [건물, 단계]} 또는 None."""
+        ic = self.cfg.get("indoor") or {}
+        if not ic.get("enabled") or surf is None:
+            return None
+        from src.engine import indoor
+        depth, util, hc = surf
+        S = depth.shape[1]
+        dt_s = np.asarray(ctx.surface_series["dt_min"], dtype=float) * 60
+        res = {k: np.full((len(sel), S), np.nan) for k in ("indoor", "indoor_protected", "indoor_vol_surface",
+                                                           "indoor_vol_sewer")}
+        m = self.banjiha[sel] & np.array([int(b) not in self.spaces for b in sel])
+        if m.any():
+            bs = sel[m]
+            w = np.where(np.isnan(self.op_width[bs]), ic["default"]["width_m"], self.op_width[bs])
+            for deployed, key in ((False, "indoor"), (True, "indoor_protected")):
+                if deployed and not (self.barrier[bs] > 0).any():
+                    res[key][m] = res["indoor"][m]
+                    continue
+                net = indoor.build(indoor.default_nodes(ic, self.sill[bs], self.barrier[bs], w, self.footprint[bs],
+                                                        deployed), len(bs))
+                r = indoor.simulate(net, depth[m], util[m], hc[m], dt_s, ic)
+                res[key][m] = r["depth"][net.occupied]
+                if not deployed:
+                    res["indoor_vol_surface"][m], res["indoor_vol_sewer"][m] = r["vol_surface"], r["vol_sewer"]
+        for i, b in enumerate(sel):
+            if not (self.banjiha[b] and int(b) in self.spaces):
+                continue
+            for deployed, key in ((False, "indoor"), (True, "indoor_protected")):
+                net = indoor.build(self.indoor_nodes(int(b), deployed)[0])
+                r = indoor.simulate(net, depth[i:i + 1], util[i:i + 1], hc[i:i + 1], dt_s, ic)
+                res[key][i] = r["depth"][net.occupied, 0]
+                if not deployed:
+                    res["indoor_vol_surface"][i], res["indoor_vol_sewer"][i] = r["vol_surface"][0], r["vol_sewer"][0]
+        return res
 
     @staticmethod
     def _first(excess, horizons):

@@ -44,3 +44,9 @@ data/calibration/seoul/improve/*
 docs/papers/
 docs/*.pptx
 *.pptx
+
+# 생성물 (공개 저장소에 올리지 않음)
+out/
+out_*.log
+revit-addin/**/bin/
+revit-addin/**/obj/

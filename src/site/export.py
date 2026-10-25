@@ -71,6 +71,15 @@ def _boot(with_replay: bool):
     return main
 
 
+def engine_consts(rm: dict) -> dict:
+    """공개 웹(static-adapter.js)이 화면 문구에 쓰는 판정 상수 — settings.yaml 값을 그대로 넘겨 숫자를 두 곳에 두지 않는다."""
+    from src.engine.forecast import GATE_LABEL
+    dg = rm.get("district_gate") or {}
+    return {"horizons": rm["horizons_min"], "station_radius_m": rm["sewer"]["station_radius_m"],
+            "watch_min": rm.get("watch_min"), "confidence_levels": rm["confidence"]["levels"],
+            "gate_rule_label": GATE_LABEL.get(dg.get("rule"), dg.get("rule"))}
+
+
 def building_static(rt) -> dict:
     """반지하 후보별 고정 정보 (건물 상세 패널용)."""
     from src.alerts import subscriptions
@@ -86,7 +95,8 @@ def building_static(rt) -> dict:
                        "approved": r.approved, "fu": int(r.floors_up), "fd": int(r.floors_down), "gl": _n(r.gl_m),
                        "rel": _n(r.rel_elev_m, 1), "slope": _n(r.slope_pct, 1), "sill": _n(m.sill[b]),
                        "barrier": _n(m.barrier[b]), "sq": m.op_quality[b], "st": j, "sd": _n(e.st_dist[b], 0) if j >= 0 else None,
-                       "dl": _n(m.delta[b], 1), "src": getattr(r, "src_label", None), "ops": ops.get(int(b), [])}
+                       "dl": _n(m.delta[b], 1), "src": getattr(r, "src_label", None), "ops": ops.get(int(b), []),
+                       "indoor": _clean(e.indoor_static(int(b)))}
     return out
 
 
@@ -95,13 +105,34 @@ def step_arrays(rt, snap) -> dict:
     r = rt.engine.model.compute(snap.ctx)
     bj = np.flatnonzero(rt.engine.banjiha)
     out = {}
+    barrier = rt.engine.model.barrier
     for b in bj:
         out[int(b)] = {"g": int(snap.grades[b]), "l": [int(v) for v in snap.levels[:, b]], "s": _n(snap.scores[b], 1),
                        "d": [_n(r["depth"][0, b], 3), _n(r["depth"][-1, b], 3)],
                        "x": [_n(r["opening_excess"][0, b], 3), _n(r["opening_excess"][-1, b], 3)],
                        "u": _n(r["util"][0, b], 2), "c": [_n(r[f"s_{k}"][0, b], 0) for k in ("opening", "sewer", "rain", "terrain")],
                        "tf": int(snap.t_flood[b]), "cf": int(snap.confidence[b])}
+        # 실내: 물이 없으면 생략(화면은 0으로), 차수판 없는 건물은 차수판 값 생략 — 파일 크기
+        ind = [_n(r["indoor"][0, b], 3), _n(r["indoor"][-1, b], 3)]   # 엔진 상세(3자리)와 같게 — 근거 문구 반올림 일치
+        if any(ind):
+            out[int(b)].update({"in": ind, "iv": [_n(r["indoor_vol_surface"][0, b], 1), _n(r["indoor_vol_sewer"][0, b], 1)],
+                                "it": int(r["t_indoor"][b])})
+            if barrier[b] > 0:
+                out[int(b)]["ip"] = [_n(r["indoor_protected"][0, b], 2), _n(r["indoor_protected"][-1, b], 2)]
     return out
+
+
+def parity_cases(rp, bs) -> dict:
+    """공개 웹(static-adapter.js)이 만든 판정 근거 문구가 엔진(forecast.reasons)과 같은지 비교할 표본
+    (tests/test_static_parity.py). 419-1 + 등급이 다양한 건물 몇 동 × 여러 단계."""
+    st = rp.engine.static
+    pick = [int(st.index[st.jibun == "419-1"][0])] if (st.jibun == "419-1").any() else []
+    last = rp.snaps[-1]
+    for g in (0, 1, 2, 3):
+        hit = [int(b) for b in bs if int(last.grades[b]) == g and int(b) not in pick][:2]
+        pick += hit
+    steps = sorted({0, len(rp.snaps) // 3, len(rp.snaps) // 2, len(rp.snaps) - 1})
+    return {"cases": [{"bid": b, "step": k, "reasons": rp.engine.reasons(rp.snaps[k], b)} for b in pick for k in steps]}
 
 
 def state_extra(rt, snap) -> dict:
@@ -121,7 +152,8 @@ def export_static(out: Path):
     cfg = _clean(main.config())
     cfg.update({"static": True, "gmail": False, "naver_client_id": settings.naver_map_client_id or None,   # 공개용 Client ID만 (Secret 제외, 도메인 제한)
                 "live_base": os.environ.get("LIVE_BASE", "https://raw.githubusercontent.com/yunsu0429-netizen/sillim-flood-alert/live-data/live/"), "chunk": CHUNK,
-                "streamlit_url": os.environ.get("STREAMLIT_URL", "https://sillim-flood-alert.streamlit.app")})
+                "streamlit_url": os.environ.get("STREAMLIT_URL", "https://sillim-flood-alert.streamlit.app"),
+                "engine": engine_consts(live.p["risk_model"])})
     cfg["modes"]["live"]["label"] = "실시간: 서울시 강우량계 신림P·관악구청 + 기상청 초단기예보 (10분마다 갱신)"
     _dump(out / "config.json", cfg)
     (out / "buildings.json").write_bytes((PROCESSED / "buildings_3d.json").read_bytes())
@@ -143,6 +175,7 @@ def export_static(out: Path):
                                                 "timeline": detector.timeline(rp.snaps, b, rp.p)}
     for c, d in chunks.items():
         _dump(out / "replay" / "detail" / f"{c}.json", _clean(d))
+    _dump(out / "replay" / "parity.json", parity_cases(rp, bs))
     # 지형 타일 (줌 12~16, 신림동 범위)
     w, s_, e, n = json.loads((PROCESSED / "buildings_3d.json").read_text(encoding="utf-8"))["meta"]["bounds"]
     pad = 0.012

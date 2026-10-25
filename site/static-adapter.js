@@ -17,15 +17,31 @@
   const minute = () => Math.floor(Date.now() / 60000);
   const live = async name => get(`${(await cfgP).live_base}${name}?t=${minute()}`, true);
   const liveCached = async name => get(`${(await cfgP).live_base}${name}?t=${minute()}`);
-  const HORIZONS = [0, 10, 20, 30, 40, 50, 60];
-  const GATE_RULE = '침수예보: 1시간 55mm 또는 15분 20mm 초과';
+  // 판정 상수는 서버 설정(settings.yaml)을 내보낸 config.json의 engine 항목에서 읽는다 (여기서 숫자를 다시 정하지 않음)
 
-  function reasons(st, s, x, B) {
+  // src/engine/forecast.py indoor_reason과 같은 문구 (tests/test_static_parity.py가 비교)
+  function indoorReason(ind, depth0, custom) {
+    if (!ind || ind[0] == null) return [];
+    const now = ind[0], end = ind[ind.length - 1];
+    if (Math.max(now, end || 0) <= 0) return [];
+    let out = `실내 예상 수위(${custom ? '입력된 공간망' : '가정 공간망'}) 지금 ${Math.round(now * 100)}cm → 60분 뒤 ${Math.round((end || 0) * 100)}cm`;
+    if (depth0 != null && now > depth0) out += ` — 바깥 물깊이 ${Math.round(depth0 * 100)}cm보다 깊음 (들어온 물이 빠지지 못하고 쌓임)`;
+    return [out];
+  }
+
+  // 내보낼 때 물이 없는 단계는 실내 값을 생략함 → 0으로
+  function indoorDetail(s, x, seven) {
+    const ind = x.in || [0, 0], ip = x.ip || ind, iv = x.iv || [0, 0];
+    return {...s.indoor, depth_m: seven(ind[0], ind[1]), protected_depth_m: s.barrier ? seven(ip[0], ip[1]) : null,
+      t_report_min: x.it != null && x.it >= 0 ? x.it : null, vol_surface_m3: [iv[0]], vol_sewer_m3: [iv[1]]};
+  }
+
+  function reasons(st, s, x, B, E) {
     const out = [];
     const c = st.current;
     out.push(!c ? '최근 60분 강우 자료가 부족함 → 강우 점수 제외 (0으로 간주하지 않음)'
       : `최근 60분 강우 ${Math.round(c.r60)}mm, 30분 강도 ${Math.round(c.i30)}mm/h`);
-    if (s.st < 0) out.push('반경 1000m 안 하수관 수위계 없음 → 하수관 점수 제외');
+    if (s.st < 0) out.push(`반경 ${E.station_radius_m}m 안 하수관 수위계 없음 → 하수관 점수 제외`);
     else {
       const w = st.sewer[s.st];
       if (!w || w.level_m == null) out.push(`수위계 ${w ? w.station : ''}(${s.sd}m) 최근 자료 없음 → 하수관 점수 제외`);
@@ -37,13 +53,15 @@
       }
     }
     if (x.d[0] != null) out.push(`추정 지표면 물깊이 ${Math.round(x.d[0] * 100)}cm, 개구부 초과 ${Math.round((x.x[0] || 0) * 100)}cm`);
+    out.push(...indoorReason(x.in || [0, 0], x.d[0], s.indoor && s.indoor.custom));
     if (s.rel != null) out.push(`주변 300m 평균보다 ${Math.abs(s.rel).toFixed(1)}m ${s.rel < 0 ? '낮음' : '높음'}`);
     const g = st.gate;
     if (g == null) out.push('자치구 강우량계 자료 없음 → 자치구 기준 없이 건물 기준만으로 판정');
-    else out.push(`자치구 강우 기준(${GATE_RULE}) ${g[0] ? '충족 → 건물 기준으로 경고 이상 가능' : '미충족 → 최대 주의'}` +
+    else out.push(`자치구 강우 기준(${E.gate_rule_label}) ${g[0] ? '충족 → 건물 기준으로 경고 이상 가능' : '미충족 → 최대 주의'}` +
       (!g[0] && g.some(Boolean) ? ', 60분 안 충족 예상' : ''));
     if ((st.vulnerable || []).includes(B.id)) out.push(`평상시 취약 건물 (과거 침수·저지대·침수예상도 기준 신림동 반지하 상위 ${st.vulnerable_top_pct || 10}%) — 비가 오면 먼저 확인할 곳`);
-    if ((!c || c.r60 < 3) && x.g <= 0) out.push('60분 강우 3mm 미만·하수관 70% 미만이라 등급을 띄우지 않음 (비·물이 있을 때만 주의 이상)');
+    const wm = E.watch_min;
+    if (wm && (!c || c.r60 < wm.rain60_mm) && x.g <= 0) out.push(`60분 강우 ${wm.rain60_mm}mm 미만·하수관 ${Math.round(wm.sewer_util * 100)}% 미만이라 등급을 띄우지 않음 (비·물이 있을 때만 주의 이상)`);
     if (s.dl || g != null) {
       const base = st.level_high + (s.dl || 0);
       out.push(`건물 취약성(과거 침수·지형·구조·침수예상도) 반영 경고 기준 ${Math.round(base)}점` +
@@ -69,24 +87,25 @@
       gl_note: '지반고는 90m 해상도 DEM 보간값으로 실제와 수 m 차이가 날 수 있음',
       vulnerable: (st.vulnerable || []).includes(bid)};
     if (!B.b || !rec) return {...base, grade: -1, reasons: ['반지하 후보가 아님 (지하층 없음 또는 비주거)']};
-    const s = rec.static, x = rec.steps[mode === 'replay' ? step : 0];
+    const s = rec.static, x = rec.steps[mode === 'replay' ? step : 0], E = cfg.engine;
     const t0 = new Date(st.cycle_time);
     const eta = x.tf > 0 ? new Date(t0.getTime() + x.tf * 60000) : null;
-    const seven = (a, b) => [a, null, null, null, null, null, b];
+    const seven = (a, b) => E.horizons.map((_, i) => (i === 0 ? a : i === E.horizons.length - 1 ? b : null));
     const w = s.st >= 0 ? st.sewer[s.st] : null;
     return {...base, model_version: st.model_version,
       index_label: '침수위험지수 v0.3 (서울 침수흔적도 보정 + 자치구 침수예보 결합, 참고 지표)',
-      score: x.s, grade: x.g, raw_level: x.l[0], horizons: HORIZONS, levels: x.l,
+      score: x.s, grade: x.g, raw_level: x.l[0], horizons: E.horizons, levels: x.l,
       estimated_flood_time_min: x.tf >= 0 ? x.tf : null,
       estimated_flood_clock: eta ? `${String(eta.getHours()).padStart(2, '0')}:${String(eta.getMinutes()).padStart(2, '0')}` : null,
       estimated_protected_flood_time_min: null,
       prediction: {ground_flood_depth_m: seven(x.d[0], x.d[1]), opening_excess_depth_m: seven(x.x[0], x.x[1])},
       components: {opening: [x.c[0]], sewer: [x.c[1]], rain: [x.c[2]], terrain: [x.c[3]]},
+      indoor: s.indoor ? indoorDetail(s, x, seven) : null,
       opening: {sill_m: s.sill, barrier_m: s.barrier, quality: s.sq, imputed_from: st.openings.buildings_with_input},
       sewer: w ? {station: w.station, location: w.query, distance_m: s.sd, level_m: w.level_m,
         rise30_cm_min: w.rise30_cm_min, h_crit_m: w.h_crit, h_crit_src: w.h_crit_src, util_now: x.u} : null,
-      confidence: {score: x.cf, level: x.cf >= 90 ? 'HIGH' : x.cf >= 70 ? 'MEDIUM' : 'LOW'},
-      reasons: reasons(st, s, x, B),
+      confidence: {score: x.cf, level: x.cf >= E.confidence_levels[1] ? 'HIGH' : x.cf >= E.confidence_levels[0] ? 'MEDIUM' : 'LOW'},
+      reasons: reasons(st, s, x, B, E),
       alert_timeline: mode === 'replay' ? (rec.timeline || []).filter(a => a.t.slice(0, 16) <= st.cycle_time.slice(0, 16)) : null};
   }
 

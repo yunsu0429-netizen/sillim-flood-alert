@@ -1,0 +1,175 @@
+using Autodesk.Revit.ApplicationServices;
+using Autodesk.Revit.DB;
+
+namespace SillimFlood;
+
+/// <summary>공유 매개변수: 공유 매개변수 파일 하나(%APPDATA%\SillimFlood\SillimFlood_SharedParams.txt)에 정의하고
+/// 벽·일반 모델에 인스턴스 매개변수로 바인딩. 이미 있는 이름은 다시 만들지 않는다.</summary>
+public static class SharedParams
+{
+    public const string Group = "침수위험";
+    public const string WebId = "웹_ID";            // Revit 요소와 웹 자료를 잇는 유일한 고리 (건물 gid)
+    public const string NodeId = "노드ID";
+    public const string Kind = "공간유형";
+    public const string Storage = "저류공간여부";
+    public const string Next = "연결대상ID";
+    public const string Entry = "진입점";            // none / surface / sewer
+    public const string Sill = "문턱높이";
+    public const string Width = "입구폭";
+    public const string HasBarrier = "차수판여부";
+    public const string BarrierH = "차수판높이";
+    public const string CheckValve = "체크밸브";       // 있음 / 없음 / 모름
+    public const string Area = "바닥면적";
+    public const string FloorZ = "바닥높이";
+    public const string SpillH = "넘침높이";
+    public const string Occupied = "사는곳";
+    public const string DrainCda = "배수구CdA_m2";
+    public const string Assumed = "가정값";
+    public const string OriginP = "원점";
+
+    // 관리 화면(지형·건물 매스) 전용
+    public const string Jibun = "지번";
+    public const string Banjiha = "반지하여부";
+    public const string GradeP = "침수등급";
+    public const string ScoreP = "위험점수";
+    public const string TFloodP = "유입예상분";
+    public const string VulnerableP = "평상시취약";
+    public const string Bid = "건물번호";            // 판정 서버 배열 번호 (등급 갱신용, 자료버전과 함께 확인)
+    public const string DatasetP = "자료버전";        // 판정 서버 건물 총수 — 다르면 등급 갱신을 거부
+    public const string GradeAt = "등급기준";         // 등급의 기준(실시간 시각 / 재생 시각)
+    public const string GaugeUtil = "하수관용량대비";
+
+    public const string TagValue = "WebImport";       // Comments 꼬리표: 건물 1동 가져오기로 만든 요소
+    public const string SiteTag = "WebSite";          // Comments 꼬리표: 관리 화면(지형·건물 매스)으로 만든 요소
+
+    static readonly (string Name, ForgeTypeId Spec)[] Defs =
+    {
+        (WebId, SpecTypeId.String.Text), (NodeId, SpecTypeId.String.Text), (Kind, SpecTypeId.String.Text),
+        (Storage, SpecTypeId.Boolean.YesNo), (Next, SpecTypeId.String.Text), (Entry, SpecTypeId.String.Text),
+        (Sill, SpecTypeId.Length), (Width, SpecTypeId.Length), (HasBarrier, SpecTypeId.Boolean.YesNo),
+        (BarrierH, SpecTypeId.Length), (CheckValve, SpecTypeId.String.Text), (Area, SpecTypeId.Area),
+        (FloorZ, SpecTypeId.Length), (SpillH, SpecTypeId.Length), (Occupied, SpecTypeId.Boolean.YesNo),
+        (DrainCda, SpecTypeId.Number), (Assumed, SpecTypeId.String.Text), (OriginP, SpecTypeId.String.Text),
+        (Jibun, SpecTypeId.String.Text), (Banjiha, SpecTypeId.Boolean.YesNo), (GradeP, SpecTypeId.String.Text),
+        (ScoreP, SpecTypeId.Number), (TFloodP, SpecTypeId.Number), (VulnerableP, SpecTypeId.Boolean.YesNo),
+        (Bid, SpecTypeId.String.Text), (DatasetP, SpecTypeId.String.Text), (GradeAt, SpecTypeId.String.Text),
+        (GaugeUtil, SpecTypeId.Number),
+    };
+
+    /// <summary>프로젝트에 바인딩된 공유 매개변수의 ElementId (뷰 필터·일람표용).</summary>
+    public static ElementId IdOf(Document doc, string name) =>
+        new FilteredElementCollector(doc).OfClass(typeof(SharedParameterElement)).Cast<SharedParameterElement>()
+            .FirstOrDefault(e => e.Name == name)?.Id ?? throw new InvalidOperationException("공유 매개변수 없음: " + name);
+
+    static readonly BuiltInCategory[] Cats = { BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_Walls };
+
+    public static string FilePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SillimFlood", "SillimFlood_SharedParams.txt");
+
+    /// <summary>트랜잭션 안에서 호출. 정의·바인딩이 없을 때만 만든다. 반환: 새로 바인딩한 개수.</summary>
+    public static int Ensure(Document doc)
+    {
+        Application app = doc.Application;
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        if (!File.Exists(FilePath)) File.WriteAllText(FilePath, "");
+        var prev = app.SharedParametersFilename;
+        app.SharedParametersFilename = FilePath;
+        try
+        {
+            DefinitionFile file = app.OpenSharedParameterFile() ?? throw new InvalidOperationException("공유 매개변수 파일을 열 수 없음: " + FilePath);
+            DefinitionGroup group = file.Groups.get_Item(Group) ?? file.Groups.Create(Group);
+            var cats = app.Create.NewCategorySet();
+            foreach (var bic in Cats) cats.Insert(Category.GetCategory(doc, bic));
+            int added = 0;
+            foreach (var (name, spec) in Defs)
+            {
+                Definition def = group.Definitions.get_Item(name)
+                                 ?? group.Definitions.Create(new ExternalDefinitionCreationOptions(name, spec) { Visible = true });
+                if (IsBound(doc, name)) continue;
+                if (!doc.ParameterBindings.Insert(def, app.Create.NewInstanceBinding(cats), GroupTypeId.Data))
+                    throw new InvalidOperationException($"매개변수 바인딩 실패: {name}");
+                added++;
+            }
+            Log.Info($"공유 매개변수 확인: 새로 바인딩 {added}개 ({FilePath})");
+            return added;
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(prev)) app.SharedParametersFilename = prev;
+        }
+    }
+
+    static bool IsBound(Document doc, string name)
+    {
+        var it = doc.ParameterBindings.ForwardIterator();
+        while (it.MoveNext())
+            if (it.Key is Definition d && d.Name == name) return true;
+        return false;
+    }
+
+    // ---- 값 읽기·쓰기 (단위 변환 포함)
+    public static void SetText(Element e, string name, string? v)
+    {
+        var p = e.LookupParameter(name);
+        if (p != null && !p.IsReadOnly) p.Set(v ?? "");
+    }
+
+    public static void SetBool(Element e, string name, bool? v)
+    {
+        var p = e.LookupParameter(name);
+        if (p != null && !p.IsReadOnly && v.HasValue) p.Set(v.Value ? 1 : 0);
+    }
+
+    public static void SetLenM(Element e, string name, double? meters)
+    {
+        var p = e.LookupParameter(name);
+        if (p != null && !p.IsReadOnly && meters.HasValue) p.Set(Coords.M(meters.Value));
+    }
+
+    public static void SetAreaM2(Element e, string name, double? sqm)
+    {
+        var p = e.LookupParameter(name);
+        if (p != null && !p.IsReadOnly && sqm.HasValue) p.Set(Coords.M2(sqm.Value));
+    }
+
+    public static void SetNum(Element e, string name, double? v)
+    {
+        var p = e.LookupParameter(name);
+        if (p != null && !p.IsReadOnly && v.HasValue) p.Set(v.Value);
+    }
+
+    public static string? Text(Element e, string name)
+    {
+        var s = e.LookupParameter(name)?.AsString();
+        return string.IsNullOrWhiteSpace(s) ? null : s;
+    }
+
+    public static bool? Bool(Element e, string name)
+    {
+        var p = e.LookupParameter(name);
+        return p == null || !p.HasValue ? null : p.AsInteger() == 1;
+    }
+
+    public static double? LenM(Element e, string name)
+    {
+        var p = e.LookupParameter(name);
+        return p == null || !p.HasValue ? null : Math.Round(Coords.ToM(p.AsDouble()), 4);
+    }
+
+    public static double? AreaM2(Element e, string name)
+    {
+        var p = e.LookupParameter(name);
+        return p == null || !p.HasValue ? null : Math.Round(Coords.ToM2(p.AsDouble()), 3);
+    }
+
+    public static double? Num(Element e, string name)
+    {
+        var p = e.LookupParameter(name);
+        return p == null || !p.HasValue ? null : p.AsDouble();
+    }
+
+    public static string? Comments(Element e) => e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.AsString();
+
+    public static void Tag(Element e, string value = TagValue) => e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)?.Set(value);
+
+}

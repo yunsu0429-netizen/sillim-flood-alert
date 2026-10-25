@@ -68,3 +68,5 @@ ul.reasons { font-size: 13px; padding-left: 18px; margin: 6px 0; }
   #right { left: 12px; width: auto; top: auto; bottom: 12px; max-height: 50%; }
   #legend { display: none; }
 }
+.tag-assumed { display: inline-block; font-size: 11px; color: #7a5300; border: 1px dashed #c99a2e; border-radius: 4px; padding: 0 4px; margin-left: 2px; }
+.qc { color: #7a5300; }

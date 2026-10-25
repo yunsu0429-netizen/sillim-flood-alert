@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Revit 버전은 반드시 명시한다 (안 하면 다른 버전 API로 빌드돼도 '성공'으로 나옴). Revit 2027 = .NET 10 -->
+  <PropertyGroup>
+    <RevitVersion>2027</RevitVersion>
+    <RevitDir>C:\Program Files\Autodesk\Revit $(RevitVersion)</RevitDir>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SillimFlood</AssemblyName>
+    <RootNamespace>SillimFlood</RootNamespace>
+    <OutputPath>bin\Revit$(RevitVersion)\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="RevitAPI">
+      <HintPath>$(RevitDir)\RevitAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RevitAPIUI">
+      <HintPath>$(RevitDir)\RevitAPIUI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckRevitInstall" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(RevitDir)\RevitAPI.dll')"
+           Text="Revit $(RevitVersion) API를 찾을 수 없음: $(RevitDir)\RevitAPI.dll — RevitVersion/RevitDir를 확인하세요" />
+    <Message Importance="high" Text="Revit $(RevitVersion) API로 빌드: $(RevitDir)" />
+  </Target>
+</Project>
