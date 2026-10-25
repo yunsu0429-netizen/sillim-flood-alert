@@ -171,3 +171,12 @@ risk_model:
     resend_if_earlier_min: 10
     final_call_min: 20            # 남은 시간이 처음으로 20분 이하가 되면 한 번 더
     clear_after_min: 60           # 60분 동안 예보가 모두 경고 미만이면 사전경보 상태 해제
+
+scenario:                         # 시나리오 분석 (엔진 2, src/engine/scenario_b.py) — 기존 등급 판정과 별개. 근거: 기술근거_문서.md
+  path: data/manual/scenarios.json
+  inflow_c: 1.59                  # Q = c·B·H^e (日 국토교통성 2002 G-2 실험식, SI 단위에서만 성립)
+  inflow_e: 1.65
+  dt_s: 1.0                       # 적분 시간 간격 (s)
+  arrive_eps_m: 0.01              # t_arrive: 문 앞 수심이 이 값 이상
+  stair_submergence: true         # 하류 노드가 계단을 잠그면 잠긴 투영면적을 수면 면적에 더함
+  record_every_s: 60              # 화면용 노드 수심 기록 간격

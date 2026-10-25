@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>신림동 반지하 침수 위험 3D</title>
-<link rel="stylesheet" href="style.css?v=12">
+<link rel="stylesheet" href="style.css?v=13">
 <script src="https://unpkg.com/deck.gl@9.1.14/dist.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </head>
@@ -26,6 +26,7 @@
       <button type="button" data-mode="replay">2022-08-08 사례</button>
     </div>
     <div id="modeBadge" class="badge"></div>
+    <button id="btnScenario" type="button" class="scen-btn">시나리오 분석</button>
   </header>
 
   <section>
@@ -76,6 +77,13 @@
   <div id="detail"></div>
 </aside>
 
+<aside id="scenPanel" class="panel hidden" aria-label="시나리오 분석">
+  <button id="closeScen" class="close" aria-label="닫기">×</button>
+  <h3 style="font-size:16px;margin:0 0 4px">시나리오 분석</h3>
+  <div class="muted small">기존 위험 등급과 별개로 계산합니다. A = 창문 등 개구부(차수판 윗변), B = 지하로 들어온 물 때문에 세대 현관문이 수압으로 안 열리는 시각. 시각은 판정 시각 기준(음수 = 이미 지남).</div>
+  <div id="scenBody"></div>
+</aside>
+
 <div id="legend" class="panel">
   <div class="lg"><i style="background:#2e9e5b"></i>낮음</div>
   <div class="lg"><i style="background:#f2c230"></i>주의</div>
@@ -107,6 +115,6 @@
   </div>
 </div>
 
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

@@ -324,6 +324,7 @@ async function loadDetail(bid) {
       </dl>` : '<span class="muted">반지하 후보 아님</span>'}
     <ul class="reasons">${d.reasons.map(r => `<li>${r}</li>`).join('')}</ul>
     ${d.is_banjiha ? indoorBox(d) : ''}
+    ${d.is_banjiha && !cfg.static ? `<div class="box"><b>시나리오 분석</b> <span class="muted small">차수판·지하 유입·문 막힘 (등급과 별개)</span><br><button id="btnScenOne" style="margin-top:6px">이 건물 시나리오 보기</button></div>` : ''}
     ${tl}
     <dl>
       <dt>용도</dt><dd>${d.use || '-'} · ${d.structure || ''}</dd>
@@ -343,6 +344,7 @@ async function loadDetail(bid) {
     ${d.source ? `<div class="muted small">건물정보 출처: ${d.source}</div>` : ''}`;
   $('right').classList.remove('hidden');
   $('btnSv').onclick = () => openStreetView(d);
+  if ($('btnScenOne')) $('btnScenOne').onclick = () => openScenario(bid);
   const f = $('subForm');
   if (f) f.onsubmit = async e => {
     e.preventDefault();
@@ -580,7 +582,136 @@ async function setMode(m) {
 }
 
 // ---------- 검색·컨트롤 ----------
+
+// ---------- 시나리오 분석 (엔진 2, 기존 등급과 별개 패널) ----------
+const scen = {showTests: (() => { try { return localStorage.getItem('scenShowTests') !== '0'; } catch { return true; } })()};
+const clockAt = (origin, m) => {
+  const t = new Date(new Date(origin).getTime() + m * 60000);
+  return `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+};
+function tmin(v, origin) {
+  if (v == null) return '<span class="muted">미도달</span>';
+  const r = Math.round(v * 10) / 10;
+  const when = r < 0 ? `${-r}분 전` : r === 0 ? '지금' : `${r}분 뒤`;
+  return `${when} <span class="muted small">(${clockAt(origin, v)})</span>`;
+}
+const cm = v => (v == null ? '-' : `${Math.round(v * 100)}cm`);
+
+function scenA(a, o) {
+  if (!a) return '<span class="muted">-</span>';
+  return `${a.flooded ? `<span class="scen-hit">침수</span> ${tmin(a.t_A_flood_min, o)}` : '침수 안 함 <span class="muted small">(계산 구간 안)</span>'}
+    · 차수판 ${a.barrier_any ? '있음' : '없음'}`;
+}
+function scenB(b, o) {
+  if (!b) return '<span class="muted">데이터 없음 (지하 모델 없음 또는 검토 전)</span>';
+  if (b.errors && b.errors.length) return '<span class="scen-err">자료 오류로 계산 안 함</span>';
+  return `유입 ${tmin(b.t_inflow_min, o)}<br>문 앞 도달 ${tmin(b.t_arrive_min, o)}<br>문 막힘 ${b.t_block_min == null ? tmin(null)
+    : `<span class="scen-hit">${tmin(b.t_block_min, o)}</span> · ${b.first_blocked_door} (기준 ${cm(b.first_blocked_block_depth_m)})`}`;
+}
+const scenMsgs = b => (b ? [...(b.errors || []).map(e => `<li class="scen-err">오류: ${e}</li>`),
+  ...(b.warnings || []).map(w => `<li class="scen-warn">경고: ${w}</li>`)].join('') : '');
+
+async function openScenario(bid = null) {
+  $('scenPanel').classList.remove('hidden');
+  $('scenBody').innerHTML = '<div class="muted small">계산 중… (건물마다 수 초)</div>';
+  try {
+    if (bid != null) return renderScenBuilding(await api(q(`/api/scenario/${bid}`)));
+    renderScenSummary(await api(q('/api/scenario')));
+  } catch (e) { $('scenBody').innerHTML = `<div class="scen-err small">${e.message}</div>`; }
+}
+
+function renderScenSummary(r) {
+  const o = r.origin_time, a = r.scenario_a_all;
+  const rows = r.buildings.filter(b => scen.showTests || !b.is_test);
+  const real = r.buildings.filter(b => !b.is_test);
+  $('scenBody').innerHTML = `
+    <div class="small" style="margin:6px 0">판정 시각 <b>${o.replace('T', ' ')}</b></div>
+    ${a ? `<div class="box"><b>시나리오 A — 반지하 전체 (테스트 건물 제외)</b>
+      <div class="small">대상 ${a.buildings.toLocaleString()}동 중 개구부(차수판 윗변)를 넘는 물: <b>${a.flooded.toLocaleString()}동</b>
+      (그중 지금 이후 ${a.flooded_future.toLocaleString()}동) · 차수판 입력 ${a.with_barrier.toLocaleString()}동</div>
+      <div class="muted small">개구부 자료가 없는 건물은 기존 문턱 값(입력값 또는 평균 대체값)을 씁니다.</div></div>` : ''}
+    <div class="row" style="margin-top:10px;gap:8px;align-items:center">
+      <b style="flex:1">지하 모델이 있는 건물 ${real.length}동${r.tests ? ` + 테스트 ${r.tests}동` : ''}</b>
+      <label class="small"><input type="checkbox" id="scenShowTests" ${scen.showTests ? 'checked' : ''}> 테스트 보이기</label>
+    </div>
+    ${rows.length ? rows.map(b => `<div class="scen-card" data-bid="${b.bid ?? ''}">
+      <b>신림동 ${b.jibun || b.gid}</b>${b.is_test ? '<span class="tag-test">테스트</span>' : ''}
+      ${b.error ? `<div class="scen-err small">${b.error}</div>` : `
+      <div class="small"><b>A</b> ${scenA(b.scenario_a, o)}</div>
+      <div class="small"><b>B</b> ${scenB(b.scenario_b, o)}</div>`}</div>`).join('')
+    : '<div class="muted small" style="margin-top:6px">표시할 건물이 없습니다. Revit에서 지하 구조를 판정해 내보내면 여기에 나옵니다.</div>'}
+    ${r.tests ? `<button id="scenDelTests" style="margin-top:10px">테스트 자료 일괄 삭제 (${r.tests}동)</button>` : ''}`;
+  $('scenShowTests').onchange = e => {
+    scen.showTests = e.target.checked;
+    try { localStorage.setItem('scenShowTests', scen.showTests ? '1' : '0'); } catch {}
+    renderScenSummary(r);
+  };
+  for (const c of document.querySelectorAll('.scen-card[data-bid]')) {
+    if (c.dataset.bid === '') continue;
+    c.onclick = () => { const bid = Number(c.dataset.bid); select(bid); openScenario(bid); };
+  }
+  const del = $('scenDelTests');
+  if (del) del.onclick = async () => {
+    if (!confirm(`테스트 건물 ${r.tests}동의 시나리오 자료를 지웁니다. 원본은 data/manual/backup/에 백업됩니다. 계속할까요?`)) return;
+    try {
+      const x = await api('/api/scenario/tests/delete', {method: 'POST', headers: adminToken ? {'X-Admin-Token': adminToken} : {}});
+      alert(`삭제 ${x.deleted}동${x.backup ? ` · 백업 ${x.backup}` : ''}`);
+      openScenario();
+    } catch (e) { alert(e.message); }
+  };
+}
+
+function interpAt(xs, ys, t) {
+  if (t <= xs[0]) return ys[0];
+  for (let k = 1; k < xs.length; k++) if (xs[k] >= t) return ys[k - 1] + (ys[k] - ys[k - 1]) * (t - xs[k - 1]) / (xs[k] - xs[k - 1]);
+  return ys[ys.length - 1];
+}
+
+function renderScenBuilding(r) {
+  const o = r.origin_time, a = r.scenario_a, b = r.scenario_b;
+  const opRows = a ? a.openings.map(x => `<tr><td>${x.id}</td><td>${cm(x.sill_elev_m)}</td><td>${x.barrier_installed ? cm(x.barrier_height_m) : '없음'}</td>
+    <td>${cm(x.barrier_top_elev_m)}</td><td>${tmin(x.t_A_flood_min, o)}</td></tr>`).join('') : '';
+  const doorRows = b && b.doors ? b.doors.map(x => `<tr><td>${x.id} ${x.unit || ''}</td><td>${x.swing}</td><td>${cm(x.block_depth_m)}</td>
+    <td>${tmin(x.t_arrive_min, o)}</td><td>${tmin(x.t_block_min, o)}</td></tr>`).join('') : '';
+  const nodeRows = b && b.nodes ? b.nodes.map(x => `<tr><td>${x.id}</td><td>${x.name || ''}</td><td>${cm(x.max_depth_m)}</td></tr>`).join('') : '';
+  const m = scenMsgs(b);
+  $('scenBody').innerHTML = `
+    <button id="scenBack" class="small" style="margin:6px 0">← 목록</button>
+    <div><b style="font-size:15px">신림동 ${r.jibun || ''}</b>${r.is_test ? '<span class="tag-test">테스트</span>' : ''}</div>
+    <div class="muted small">판정 시각 ${o.replace('T', ' ')}${r.source ? ` · ${r.source}` : ''}</div>
+    ${r.note ? `<div class="small muted" style="margin-top:4px">${r.note}</div>` : ''}
+    ${a ? `<div class="box"><b>시나리오 A — 개구부·차수판</b> <span class="muted small">${a.opening_source}</span>
+      <div class="small">${scenA(a, o)}</div>
+      <table><tr><th>개구부</th><th>하단</th><th>차수판</th><th>윗변</th><th>넘는 시각</th></tr>${opRows}</table></div>` : ''}
+    <div class="box"><b>시나리오 B — 지하 유입·문 막힘</b>
+      <div class="small">${scenB(b, o)}</div>
+      ${doorRows ? `<table><tr><th>세대 현관문</th><th>열림</th><th>막힘 기준</th><th>문 앞 도달</th><th>막힘</th></tr>${doorRows}</table>` : ''}
+      ${nodeRows ? `<table><tr><th>노드</th><th>이름</th><th>최대 수심</th></tr>${nodeRows}</table>` : ''}
+      ${b && b.mass ? `<div class="muted small">유입 누계 ${b.mass.inflow_m3}m³ · 저류 ${b.mass.stored_m3}m³</div>` : ''}
+      ${m ? `<ul class="reasons small">${m}</ul>` : ''}
+      ${b && b.record ? '<canvas id="scenChart" height="160"></canvas>' : ''}</div>
+    <div class="muted small" style="margin-top:6px">유입식 Q = 1.59·B·H^1.65, 수심 h = V/As (日 국토교통성 2002 지하공간 침수대책 가이드라인).
+      문 막힘 기준 바깥여닫이 26cm · 안여닫이 47cm · 미상 26cm. 세대 현관문은 닫힘, 공동현관문은 열림, 배수는 무시한다고 가정합니다.</div>`;
+  $('scenBack').onclick = () => openScenario();
+  if (b && b.record && window.Chart) {
+    const T = b.record.t_min;
+    const colors = ['#1d4ed8', '#7b2cbf', '#0f766e', '#b45309'];
+    const ds = Object.entries(b.record.depth_m).map(([id, v], i) =>
+      ({label: `${id} 수심`, data: v, borderColor: colors[i % colors.length], pointRadius: 0, borderWidth: 2}));
+    const lim = [...new Set((b.doors || []).map(x => x.block_depth_m))].map(v =>
+      ({label: `문 막힘 ${Math.round(v * 100)}cm`, data: T.map(() => v), borderColor: '#b42318', borderDash: [4, 3], pointRadius: 0, borderWidth: 1}));
+    const ext = r.h_ext ? [{label: '바깥 수심', data: T.map(t => interpAt(r.h_ext.t_min, r.h_ext.depth_m, t)),
+      borderColor: '#888', pointRadius: 0, borderWidth: 1}] : [];
+    new Chart($('scenChart'), {type: 'line', data: {labels: T.map(t => (t % 60 === 0 ? `${t}` : '')), datasets: [...ext, ...ds, ...lim]},
+      options: {animation: false, plugins: {legend: {labels: {boxWidth: 10, font: {size: 10}}}},
+        scales: {x: {title: {display: true, text: '판정 시각 기준 분'}, ticks: {autoSkip: false, maxRotation: 0, font: {size: 9}}},
+          y: {title: {display: true, text: '수심 (m)'}}}}});
+  }
+}
+
 function bindUi() {
+  $('btnScenario').onclick = () => openScenario();
+  $('closeScen').onclick = () => $('scenPanel').classList.add('hidden');
   for (const b of document.querySelectorAll('#viewSwitch button')) b.onclick = () => setView(b.dataset.view);
   $('btnPlay').onclick = () => {
     if (!player.playing && player.step >= cfg.replay_times.length - 1) player.step = 0;
@@ -626,6 +757,7 @@ async function main() {
   grades = new Array(buildings.length).fill(-1);
   initDeck();
   bindUi();
+  if (cfg.static) $('btnScenario').classList.add('hidden');
   await refresh();
   setTimeout(loop, 1000);
   // 링크는 건물 고유 ID(gid)로 공유한다. 예전 ?bid= 링크도 열리지만 데이터 갱신 뒤에는 다른 건물일 수 있다.

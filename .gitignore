@@ -50,3 +50,4 @@ out/
 out_*.log
 revit-addin/**/bin/
 revit-addin/**/obj/
+data/manual/backup/

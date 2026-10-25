@@ -24,6 +24,7 @@ from src.api.runtime import LiveRuntime, ReplayRuntime
 from src.api.terrain import terrain_tile
 from src.config import MANUAL, PROCESSED, ROOT, load_params, settings
 from src.engine.rules import GRADES, GRADES_KO
+from src.engine.scenario import Scenarios
 from src.geo import naver
 from src.sources import seoul_api
 
@@ -31,15 +32,17 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("api")
 live: LiveRuntime | None = None
 replay_rt: ReplayRuntime | None = None
+scen: Scenarios | None = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global live, replay_rt
+    global live, replay_rt, scen
     subscriptions.init()
     params = load_params()
     live = LiveRuntime(params)
     replay_rt = ReplayRuntime(params, live.engine.static)
+    scen = Scenarios(params["scenario"], ROOT / params["scenario"]["path"])
     st = live.engine.static
     if "gid" in st.columns:   # 건물 목록이 갱신됐어도 구독·개구부가 같은 건물을 가리키게 재연결
         stats = subscriptions.relink(st["gid"].astype(str).tolist())
@@ -424,6 +427,47 @@ def _refresh_openings():
     live.refresh_openings()
     replay_rt.engine.set_openings(subscriptions.all_openings())
     threading.Thread(target=replay_rt.recompute, daemon=True).start()
+
+
+# ---------------- 시나리오 분석 (엔진 2) — 기존 등급 판정과 별개, 결과도 따로 (docs/scenario_contract.md)
+@app.get("/api/scenario")
+def scenario_summary(mode: str = "live", step: int = 0):
+    rt, s, _ = _view(mode, step)
+    return scen.summary(rt.engine, s)
+
+
+@app.get("/api/scenario/{bid}")
+def scenario_building(bid: int, mode: str = "live", step: int = 0):
+    rt, s, _ = _view(mode, step)
+    if not 0 <= bid < len(rt.engine.static):
+        raise HTTPException(404, "건물 없음")
+    scen.reload_if_changed()
+    return scen.building(rt.engine, s, bid)
+
+
+@app.post("/api/scenario/tests/delete")
+def scenario_delete_tests(x_admin_token: str | None = Header(default=None)):
+    """scenarios.json에서 is_test 건물만 지운다. 지우기 전 data/manual/backup/에 원본을 남긴다."""
+    if settings.admin_token and not secrets.compare_digest(x_admin_token or "", settings.admin_token):
+        raise HTTPException(403, "테스트 자료 삭제는 관리자만 할 수 있습니다")
+    import json
+    import shutil
+    path = scen.path
+    if not path.exists():
+        return {"deleted": 0}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    tests = [g for g, b in (data.get("buildings") or {}).items() if b.get("is_test")]
+    if not tests:
+        return {"deleted": 0}
+    bak = path.parent / "backup" / f"scenarios_{datetime.now():%Y%m%d_%H%M%S}.json"
+    bak.parent.mkdir(exist_ok=True)
+    shutil.copy2(path, bak)
+    for g in tests:
+        del data["buildings"][g]
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    scen.reload_if_changed()
+    log.info("시나리오 테스트 자료 %d건 삭제 (백업 %s)", len(tests), bak)
+    return {"deleted": len(tests), "backup": str(bak.relative_to(ROOT))}
 
 
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
