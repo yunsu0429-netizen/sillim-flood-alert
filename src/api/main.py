@@ -114,6 +114,17 @@ def _num(v, nd=1):
     return None if v is None or (isinstance(v, float) and math.isnan(v)) else round(float(v), nd)
 
 
+def _finite(o):
+    """JSON에 없는 값(NaN·무한대)을 null로 — 건물 자료에 빈 값(사용승인일·구조 등)이 섞여도 상세 응답이 500으로 깨지지 않게."""
+    if isinstance(o, float):
+        return None if math.isnan(o) or math.isinf(o) else o
+    if isinstance(o, dict):
+        return {k: _finite(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_finite(v) for v in o]
+    return o
+
+
 def _view(mode: str, step: int):
     """(런타임, 스냅샷, 버전 문자열). 재생은 브라우저가 고른 단계(step)를 그대로 보여준다."""
     if mode == "live":
@@ -247,6 +258,10 @@ def risk(mode: str = "live", step: int = 0):
 
 @app.get("/api/building/{bid}")
 def building(bid: int, mode: str = "live", step: int = 0):
+    return _finite(_building(bid, mode, step))
+
+
+def _building(bid: int, mode: str, step: int):
     rt, s, _ = _view(mode, step)
     if not 0 <= bid < len(rt.engine.static):
         raise HTTPException(404, "건물 없음")

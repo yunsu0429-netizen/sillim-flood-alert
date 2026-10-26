@@ -308,24 +308,45 @@ async function loadDetail(bid) {
     `<li>${o.kind === 'door' ? '출입구' : '창문'}: 바깥 지면 위 <b>${(o.sill_above_ground_m * 100).toFixed(0)}cm</b>부터 유입 가능` +
     `${o.barrier_m ? ` (차수판 ${o.barrier_m}m)` : ''} <span class="muted small">${o.source || ''}</span></li>`).join('')
     : '<li class="muted">등록된 개구부 없음 — 거리뷰를 보고 입력할 수 있습니다.</li>';
+  // 맨 위: 주민이 바로 알아야 할 것 (지금 등급 · 몇 분 뒤 · 할 일). 근거·수치는 아래 접기 영역
+  const VERDICT = [
+    ['지금은 침수 위험이 낮습니다.', '비 소식과 재난문자를 확인하세요.'],
+    ['비가 오고 있어 주의가 필요합니다.', '창문·출입구 주변 배수구를 확인하고, 차수판이 있으면 준비하세요.'],
+    ['곧 물이 들어올 수 있습니다.', '차수판을 설치하고 귀중품·전기제품을 높은 곳으로 옮기세요. 대피 경로를 확인하세요.'],
+    ['물이 들어올 위험이 큽니다.', '반지하에 있다면 지금 지상으로 대피하세요. 문이 수압으로 안 열릴 수 있습니다.'],
+  ];
+  const [vMsg, vDo] = g >= 0 ? VERDICT[g] : ['판정할 자료가 부족합니다.', '공식 재난문자와 기상 특보를 확인하세요.'];
+  const verdict = d.is_banjiha ? `
+    <div class="verdict" style="border-color:${hex(gradeColor(g))}">
+      <div class="v-top"><span class="grade" style="background:${hex(gradeColor(g))}">${g >= 0 ? GRADE_KO[g] : '판정 불가'}${d.score != null ? ` ${Math.round(d.score)}` : ''}</span>${conf}
+        ${d.vulnerable ? `<span class="conf" style="color:${hex(VULN)};border-color:${hex(VULN)}">평상시 취약</span>` : ''}</div>
+      <div class="v-msg">${vMsg} ${eta}</div>
+      <div class="v-do">${vDo}</div>
+      ${bar}
+    </div>` : '<div class="verdict" style="border-color:#9a9a9a"><div class="v-msg">반지하 후보가 아닌 건물입니다 (지하층 없음 또는 비주거).</div></div>';
+  const actions = `<div class="actions">
+      ${d.is_banjiha && !cfg.static ? '<button type="button" class="primary" id="btnGoSub">알림 받기</button>' : ''}
+      ${d.is_banjiha && !cfg.static ? '<button type="button" id="btnScenOne">시나리오 분석</button>' : ''}
+      <button type="button" id="btnSv">거리뷰 · 개구부</button>
+    </div>`;
   $('detail').innerHTML = `
-    <h3 style="font-size:16px">${d.address}</h3>
-    ${d.road && d.road.road ? `<div class="muted small" style="margin:-4px 0 8px">도로명 ${d.road.road}${d.road.building ? ` · ${d.road.building}` : ''}</div>` : ''}
-    ${d.is_banjiha ? `<span class="grade" style="background:${hex(gradeColor(g))}">${g >= 0 ? GRADE_KO[g] : '판정 불가'} ${d.score != null ? Math.round(d.score) : ''}</span> ${conf}
-      ${d.vulnerable ? `<span class="conf" style="color:${hex(VULN)};border-color:${hex(VULN)}">평상시 취약</span>` : ''}
-      <div class="muted small" style="margin-top:4px">${d.index_label}</div>
-      ${bar}<div class="small" style="margin:4px 0">${eta}</div>
+    <h2 class="d-addr">${d.address}</h2>
+    ${d.road && d.road.road ? `<div class="muted small d-road">도로명 ${d.road.road}${d.road.building ? ` · ${d.road.building}` : ''}</div>` : ''}
+    ${verdict}
+    ${actions}
+    ${d.is_banjiha ? `<details class="d-sec"><summary>판정 근거 (수심·하수관·점수)</summary><div class="d-body">
+      <div class="muted small">${d.index_label}</div>
       <dl>
         <dt>지표면 물깊이</dt><dd>지금 ${pct(pr.ground_flood_depth_m[0])} → 60분 뒤 ${pct(pr.ground_flood_depth_m[6])}</dd>
         <dt>개구부 초과</dt><dd>지금 ${pct(pr.opening_excess_depth_m[0])} → 60분 뒤 ${pct(pr.opening_excess_depth_m[6])}</dd>
         <dt>개구부 문턱</dt><dd>${pct(d.opening?.sill_m)} <span class="muted small">${opq[d.opening?.quality] || ''}</span></dd>
         <dt>하수관 수위계</dt><dd>${sw ? `${sw.station} (${sw.distance_m}m)<br><span class="small">수위 ${sw.level_m ?? '-'}m · ${sw.rise30_cm_min ?? '-'}cm/분 · 용량 대비 ${sw.util_now != null ? Math.round(sw.util_now * 100) + '%' : '-'}</span><br><span class="muted small">용량 기준 ${sw.h_crit_m}m (${sw.h_crit_src})</span>` : '반경 안 수위계 없음'}</dd>
         <dt>점수 구성</dt><dd class="small">개구부 ${d.components.opening[0] ?? '-'} · 하수관 ${d.components.sewer[0] ?? '-'} · 강우 ${d.components.rain[0] ?? '-'} · 지형 ${d.components.terrain[0] ?? '-'}</dd>
-      </dl>` : '<span class="muted">반지하 후보 아님</span>'}
-    <ul class="reasons">${d.reasons.map(r => `<li>${r}</li>`).join('')}</ul>
-    ${d.is_banjiha ? indoorBox(d) : ''}
-    ${d.is_banjiha && !cfg.static ? `<div class="box"><b>시나리오 분석</b> <span class="muted small">차수판·지하 유입·문 막힘 (등급과 별개)</span><br><button id="btnScenOne" style="margin-top:6px">이 건물 시나리오 보기</button></div>` : ''}
-    ${tl}
+      </dl>
+      <ul class="reasons">${d.reasons.map(r => `<li>${r}</li>`).join('')}</ul></div></details>` : `<ul class="reasons">${d.reasons.map(r => `<li>${r}</li>`).join('')}</ul>`}
+    ${d.is_banjiha && indoorBox(d) ? `<details class="d-sec"><summary>실내 침수 (들어온 물 누적)</summary><div class="d-body">${indoorBox(d)}</div></details>` : ''}
+    ${tl ? `<details class="d-sec"><summary>알림 타임라인 (재생)</summary><div class="d-body">${tl}</div></details>` : ''}
+    <details class="d-sec"><summary>건물 정보 · 개구부</summary><div class="d-body">
     <dl>
       <dt>용도</dt><dd>${d.use || '-'} · ${d.structure || ''}</dd>
       <dt>층수</dt><dd>지상 ${d.floors_up}층 · 지하 ${d.floors_down}층</dd>
@@ -333,17 +354,18 @@ async function loadDetail(bid) {
       <dt>주변 대비</dt><dd>${d.rel_elev_m ?? '-'} m</dd>
       <dt>사용승인</dt><dd>${d.approved || '-'}</dd>
     </dl>
-    <div class="box"><b>개구부</b><ul class="reasons">${ops}</ul>
-      <button id="btnSv">거리뷰 보고 개구부 입력</button></div>
-    ${d.is_banjiha && !cfg.static ? `<div class="box"><b>침수 위험 알림 받기</b>
+    <b>개구부</b><ul class="reasons">${ops}</ul>
+    <div class="muted small">${d.gl_note}</div>
+    ${d.source ? `<div class="muted small">건물정보 출처: ${d.source}</div>` : ''}</div></details>
+    ${d.is_banjiha && !cfg.static ? `<div class="box" id="subBox"><b>침수 위험 알림 받기</b>
       <div class="muted small">이 건물의 위험 등급이 올라가면 이메일로 알려드립니다. 확인 메일의 링크를 눌러야 시작됩니다.</div>
       <form id="subForm"><input id="subEmail" type="email" placeholder="이메일 주소" required><button>알림 등록</button></form>
       <div id="subMsg" class="small"></div>
-      <div class="muted small">현재 이 건물 알림 구독 ${d.subscribers}명</div></div>` : ''}
-    <div class="muted small" style="margin-top:8px">${d.gl_note}</div>
-    ${d.source ? `<div class="muted small">건물정보 출처: ${d.source}</div>` : ''}`;
+      <div class="muted small">현재 이 건물 알림 구독 ${d.subscribers}명</div></div>` : ''}`;
   $('right').classList.remove('hidden');
-  $('btnSv').onclick = () => openStreetView(d);
+  $('right').scrollTop = 0;
+  sheet(false);                                        // 휴대폰: 건물 상세가 위로 올라오면 요약 시트는 접는다
+  if ($('btnGoSub')) $('btnGoSub').onclick = () => { $('subBox').scrollIntoView({behavior: 'smooth', block: 'center'}); $('subEmail').focus(); };  $('btnSv').onclick = () => openStreetView(d);
   if ($('btnScenOne')) $('btnScenOne').onclick = () => openScenario(bid);
   const f = $('subForm');
   if (f) f.onsubmit = async e => {
@@ -613,6 +635,7 @@ const scenMsgs = b => (b ? [...(b.errors || []).map(e => `<li class="scen-err">�
 
 async function openScenario(bid = null) {
   $('scenPanel').classList.remove('hidden');
+  sheet(false);
   $('scenBody').innerHTML = '<div class="muted small">계산 중… (건물마다 수 초)</div>';
   try {
     if (bid != null) return renderScenBuilding(await api(q(`/api/scenario/${bid}`)));
@@ -709,7 +732,42 @@ function renderScenBuilding(r) {
   }
 }
 
+// ---------- 휴대폰 아래 시트 · 도움말 · 키보드 ----------
+const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+/** 휴대폰에서 왼쪽 요약 패널(아래 시트)을 펼치거나 접는다. 데스크톱에서는 아무 일도 안 함. */
+function sheet(open) {
+  if (!isPhone()) return;
+  $('left').classList.toggle('collapsed', !open);
+  $('sheetHandle').setAttribute('aria-expanded', String(open));
+  $('sheetHandle').setAttribute('aria-label', open ? '패널 접기' : '패널 펼치기');
+}
+
+function bindUiExtras() {
+  sheet(false);
+  $('sheetHandle').onclick = () => sheet($('left').classList.contains('collapsed'));
+  $('searchInput').addEventListener('focus', () => sheet(true));
+  $('btnHelp').onclick = () => {
+    const open = $('helpBox').classList.toggle('hidden') === false;
+    $('btnHelp').setAttribute('aria-expanded', String(open));
+  };
+  document.addEventListener('keydown', e => {           // Esc: 가장 위에 열린 것부터 닫기
+    if (e.key !== 'Escape') return;
+    if (!$('svModal').classList.contains('hidden')) $('svModal').classList.add('hidden');
+    else if (!$('scenPanel').classList.contains('hidden')) $('scenPanel').classList.add('hidden');
+    else if (!$('right').classList.contains('hidden')) $('closeRight').click();
+    else if (!$('helpBox').classList.contains('hidden')) $('btnHelp').click();
+  });
+  for (const id of ['topList', 'searchResults']) {        // 목록 항목을 키보드(Enter)로도 고를 수 있게
+    $(id).addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.click) e.target.click(); });
+    new MutationObserver(() => {
+      for (const el of $(id).querySelectorAll('li, div')) { el.tabIndex = 0; el.setAttribute('role', id === 'topList' ? 'button' : 'option'); }
+    }).observe($(id), {childList: true});
+  }
+  window.matchMedia('(max-width: 760px)').addEventListener('change', e => { if (!e.matches) $('left').classList.remove('collapsed'); else sheet(false); });
+}
+
 function bindUi() {
+  bindUiExtras();
   $('btnScenario').onclick = () => openScenario();
   $('closeScen').onclick = () => $('scenPanel').classList.add('hidden');
   for (const b of document.querySelectorAll('#viewSwitch button')) b.onclick = () => setView(b.dataset.view);
