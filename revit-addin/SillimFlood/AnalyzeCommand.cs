@@ -25,9 +25,26 @@ public class AnalyzeCommand : IExternalCommand
         try
         {
             var uidoc = data.Application.ActiveUIDocument ?? throw new InvalidOperationException("열린 프로젝트가 없음");
-            var doc = uidoc.Document;
+            var ids = GenerateCommand.TargetWebIds(uidoc);
+            TaskDialog.Show("침수위험 — AI 판정", Run(uidoc.Document, ids));
+            if (ids.Count == 1) DashboardForm.Open(data.Application, ids[0]);   // 판정이 끝나면 대시보드
+            return Result.Succeeded;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("AI 판정 실패", ex);
+            Dialogs.ShowException("AI 판정 실패", ex);
+            message = ex.Message;
+            return Result.Failed;
+        }
+    }
+
+    /// <summary>건물들을 차례로 판정하고 요약 문장을 돌려준다 (대시보드의 'AI 재판정'도 이것을 부른다).</summary>
+    public static string Run(Document doc, IEnumerable<string> webIds)
+    {
+        {
             var lines = new List<string>();
-            foreach (var webId in GenerateCommand.TargetWebIds(uidoc))
+            foreach (var webId in webIds)
             {
                 ViewPlan? view;
                 using (var t = new Transaction(doc, "침수위험: AI 판정 준비"))   // 문 열림 확인용 뷰·매개변수 (판정 기록과 따로)
@@ -46,15 +63,7 @@ public class AnalyzeCommand : IExternalCommand
                 var saved = SaveResult(webId, facts, res);
                 lines.Add(Apply(doc, webId, res) + $"\n결과 파일: {saved}");
             }
-            TaskDialog.Show("침수위험 — AI 판정", string.Join("\n\n", lines) + "\n\n로그: " + Log.FilePath);
-            return Result.Succeeded;
-        }
-        catch (Exception ex)
-        {
-            Log.Error("AI 판정 실패", ex);
-            Dialogs.ShowException("AI 판정 실패", ex);
-            message = ex.Message;
-            return Result.Failed;
+            return string.Join("\n\n", lines) + "\n\n로그: " + Log.FilePath;
         }
     }
 

@@ -15,8 +15,26 @@ public class ExportCommand : IExternalCommand
         Log.Info("내보내기 시작");
         try
         {
-            Coords.SelfTest();
             var doc = data.Application.ActiveUIDocument?.Document ?? throw new InvalidOperationException("열린 프로젝트가 없음");
+            var summary = ExportAll(doc);
+            if (summary == null) return Result.Cancelled;
+            TaskDialog.Show("침수위험 — 내보내기", summary);
+            return Result.Succeeded;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("내보내기 실패", ex);
+            Dialogs.ShowException("내보내기 실패", ex);
+            message = ex.Message;
+            return Result.Failed;
+        }
+    }
+
+    /// <summary>건물마다 교환 파일 한 개 (대시보드의 '웹으로 내보내기'도 이것을 부른다). 취소하면 null.</summary>
+    public static string? ExportAll(Document doc)
+    {
+        {
+            Coords.SelfTest();
             var tagged = new FilteredElementCollector(doc).WhereElementIsNotElementType()
                 .Where(e => SharedParams.Comments(e) == SharedParams.TagValue && SharedParams.Text(e, SharedParams.WebId) != null)
                 .ToList();
@@ -25,7 +43,7 @@ public class ExportCommand : IExternalCommand
             Log.Info($"웹_ID {groups.Count}개 건물, 요소 {tagged.Count}개");
             var first = groups[0].Key;
             var path = Dialogs.SaveJson("내보낼 교환 파일", $"{first}.from_revit.json");
-            if (path == null) { Log.Info("내보내기 취소"); return Result.Cancelled; }
+            if (path == null) { Log.Info("내보내기 취소"); return null; }
             var dir = Path.GetDirectoryName(path)!;
             var written = new List<string>();
             foreach (var g in groups)
@@ -36,16 +54,7 @@ public class ExportCommand : IExternalCommand
                 written.Add($"{p} (노드 {x.Nodes.Count}개)");
                 Log.Info($"내보냄 {p}: 노드 {x.Nodes.Count}개, 외곽 {x.Building.Footprint.Count}점");
             }
-            TaskDialog.Show("침수위험 — 내보내기",
-                string.Join("\n", written) + "\n\n웹에 반영: 프로젝트 폴더에서\n.venv\\Scripts\\python -m src.revit.sync ingest <파일>\n\n로그: " + Log.FilePath);
-            return Result.Succeeded;
-        }
-        catch (Exception ex)
-        {
-            Log.Error("내보내기 실패", ex);
-            Dialogs.ShowException("내보내기 실패", ex);
-            message = ex.Message;
-            return Result.Failed;
+            return string.Join("\n", written) + "\n\n웹에 반영: 프로젝트 폴더에서\n.venv\\Scripts\\python -m src.revit.sync ingest <파일>\n\n로그: " + Log.FilePath;
         }
     }
 

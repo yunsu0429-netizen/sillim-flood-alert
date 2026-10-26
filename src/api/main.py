@@ -484,4 +484,23 @@ async def revit_analyze(request: Request):
         raise HTTPException(502, str(e))
 
 
+@app.post("/api/revit/ingest")
+async def revit_ingest(request: Request):
+    """Revit 대시보드 '웹에 반영': 내보낸 교환 파일 → spaces.json·scenarios.json (src.revit.sync ingest와 같음). localhost 전용."""
+    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(403, "이 컴퓨터에서만 요청할 수 있습니다")
+    body = await request.json()
+    from pathlib import Path
+    from src.revit import sync
+    p = Path(body.get("path") or "")
+    if p.suffix.lower() != ".json" or not p.is_file():
+        raise HTTPException(400, "교환 파일(.json) 경로가 아님")
+    try:
+        entry = await asyncio.to_thread(sync.ingest, p)
+    except (ValueError, KeyError) as e:
+        raise HTTPException(400, str(e))
+    scen.reload_if_changed()
+    return {"ok": True, "nodes": len(entry.get("nodes") or [])}
+
+
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

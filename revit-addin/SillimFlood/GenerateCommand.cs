@@ -33,6 +33,7 @@ public class GenerateCommand : IExternalCommand
             if (type == null) { Log.Info("자동 생성 취소"); return Result.Cancelled; }
             var lines = new List<string>();
             using var t = new Transaction(doc, "침수위험: 반지하 자동 생성(테스트)");
+            t.SetFailureHandlingOptions(t.GetFailureHandlingOptions().SetFailuresPreprocessor(new AutoResolveJoins()));
             t.Start();
             SharedParams.EnsureScenario(doc);
             foreach (var webId in webIds)
@@ -117,13 +118,16 @@ public class GenerateCommand : IExternalCommand
         var (bx, by) = p.ToXY(p.InteriorWallU1, p.InteriorWallV);
         var inner = Wall.Create(doc, Line.CreateBound(Coords.Local(ax, ay), Coords.Local(bx, by)), wallType, ground.Id,
             Coords.M(wallTop - p.CorridorZ), Coords.M(p.CorridorZ), false, false);
+        NoAutoJoin(inner);
         made.Add(inner);
         if (p.OuterWallV is double ov)                                   // 복도가 외벽에서 떨어져 있으면 바깥쪽에도 벽
         {
             var (ox0, oy0) = p.ToXY(p.InteriorWallU0, ov);
             var (ox1, oy1) = p.ToXY(p.InteriorWallU1, ov);
-            made.Add(Wall.Create(doc, Line.CreateBound(Coords.Local(ox0, oy0), Coords.Local(ox1, oy1)), wallType, ground.Id,
-                Coords.M(wallTop - p.CorridorZ), Coords.M(p.CorridorZ), false, false));
+            var outer = Wall.Create(doc, Line.CreateBound(Coords.Local(ox0, oy0), Coords.Local(ox1, oy1)), wallType, ground.Id,
+                Coords.M(wallTop - p.CorridorZ), Coords.M(p.CorridorZ), false, false);
+            NoAutoJoin(outer);
+            made.Add(outer);
         }
 
         var notes = new List<string>(p.Notes);
@@ -174,6 +178,15 @@ public class GenerateCommand : IExternalCommand
         truth["door_swing_check"] = swingLog;
         // 외벽 개구부에는 Comments가 없어 꼬리표를 못 붙이므로 UniqueId를 정답 파일에 남겨 삭제 때 쓴다
         truth["generated_openings"] = opening != null ? new List<string> { opening.UniqueId } : new List<string>();
+        if (opening is Opening op && op.IsRectBoundary && p.Type != "A")      // 정답의 유입구 폭 = 실제로 뚫린 개구부 폭
+        {
+            var r = op.BoundaryRect;
+            var wM = Math.Round(Coords.ToM(new XYZ(r[0].X - r[1].X, r[0].Y - r[1].Y, 0).GetLength()), 3);
+            var sbt = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(truth["scenario_b"]))!;
+            foreach (var l in sbt["links"]!.AsArray())
+                if ((string?)l!["from"] == "GROUND") l["width_m"] = wM;
+            truth["scenario_b"] = sbt;
+        }
         Directory.CreateDirectory(BasementGenerator.TruthDir);
         var truthPath = Path.Combine(BasementGenerator.TruthDir, $"{webId}.json");
         File.WriteAllText(truthPath, JsonSerializer.Serialize(truth, new JsonSerializerOptions
@@ -182,6 +195,33 @@ public class GenerateCommand : IExternalCommand
         return $"건물 {webId}: 유형 {p.Type} · 시드 {p.Seed}\n객체 {made.Count}개 (복도 바닥 {p.CorridorZ:0.00}m, 폭 {p.CorridorW:0.00}m, 세대 문 {p.Doors.Count}개" +
                $"{(p.HasHall ? $", 현관 홀 {p.HallZ:0.00}m" : "")}{(p.Canopy ? ", 캐노피" : "")})" +
                (notes.Count > 0 ? "\n참고: " + string.Join(" / ", notes) : "") + $"\n정답: {truthPath}";
+    }
+
+    /// <summary>생성한 벽이 가져온 외벽과 자동 결합되지 않게 (결합 유지 실패 오류 방지).</summary>
+    static void NoAutoJoin(Wall w)
+    {
+        WallUtils.DisallowWallJoinAtEnd(w, 0);
+        WallUtils.DisallowWallJoinAtEnd(w, 1);
+    }
+
+    /// <summary>생성 중 결합 오류('요소를 결합된 상태로 유지할 수 없습니다' 등)는 기본 해결(결합 해제)로 자동 처리, 경고는 지운다 (로그에 남김).</summary>
+    sealed class AutoResolveJoins : IFailuresPreprocessor
+    {
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor fa)
+        {
+            bool resolved = false;
+            foreach (var f in fa.GetFailureMessages())
+            {
+                if (f.GetSeverity() == FailureSeverity.Warning) { Log.Info("생성 경고 지움: " + f.GetDescriptionText()); fa.DeleteWarning(f); continue; }
+                if (f.HasResolutions())
+                {
+                    Log.Info($"생성 오류 자동 처리: {f.GetDescriptionText()} → {f.GetDefaultResolutionCaption()}");
+                    fa.ResolveFailure(f);
+                    resolved = true;
+                }
+            }
+            return resolved ? FailureProcessingResult.ProceedWithCommit : FailureProcessingResult.Continue;
+        }
     }
 
     static void Stamp(Element e, string tag, GenPlan p)

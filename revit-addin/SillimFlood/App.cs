@@ -29,6 +29,10 @@ public class App : IExternalApplication
             {
                 ToolTip = "현장 파일(src.revit.site)로 지형·등고선·건물 매스·수위계를 만들고, 등급 색 3D 뷰와 반지하 위험 일람표를 만듭니다.",
             });
+            admin.AddItem(new PushButtonData("SF_Restyle", "색 다시\n적용", asm.Location, typeof(RestyleCommand).FullName)
+            {
+                ToolTip = "이미 만든 관리 화면(조감·위에서)에 보기 편한 색 체계를 다시 입힙니다. 지형·건물은 다시 만들지 않습니다.",
+            });
             admin.AddItem(new PushButtonData("SF_Refresh", "등급\n갱신", asm.Location, typeof(RefreshCommand).FullName)
             {
                 ToolTip = "판정 서버(localhost:5173)에서 실시간 또는 2022-08-08 재생 등급을 받아 건물 매스 색·값만 바꿉니다.",
@@ -41,6 +45,10 @@ public class App : IExternalApplication
             scen.AddItem(new PushButtonData("SF_Analyze", "AI 판정", asm.Location, typeof(AnalyzeCommand).FullName)
             {
                 ToolTip = "선택한(또는 하나뿐인) 건물의 지하 구조를 Claude가 해석해 저류 노드·연결·세대 현관문을 FL_ 매개변수로 기록합니다. 판정 서버(localhost:5173)가 켜져 있어야 합니다.",
+            });
+            scen.AddItem(new PushButtonData("SF_Dashboard", "대시보드", asm.Location, typeof(DashboardCommand).FullName)
+            {
+                ToolTip = "AI 판정 결과 확인·수정 창: 경로도, 객체 속성 표(선택·확대·수정), 색상 표시, 정답 비교, 웹 계산 결과.",
             });
             scen.AddItem(new PushButtonData("SF_DeleteGenerated", "자동 생성\n모델 삭제", asm.Location, typeof(DeleteGeneratedCommand).FullName)
             {
