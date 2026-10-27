@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#1f5fd1">
 <title>신림동 반지하 침수 위험 3D</title>
-<link rel="stylesheet" href="style.css?v=18">
+<link rel="stylesheet" href="style.css?v=19">
 <script src="https://unpkg.com/deck.gl@9.1.14/dist.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </head>
@@ -32,9 +32,22 @@
         <div class="sub">관악구 신림동 · 강우 기반 실시간 위험도</div>
       </div>
     </div>
-    <div id="modeSwitch" class="seg" role="group" aria-label="데이터 선택">
-      <button type="button" data-mode="live">실시간 강우</button>
-      <button type="button" data-mode="replay">2022-08-08 사례</button>
+    <!-- 시점 막대 하나: 왼쪽 = 2022-08-08 사례 재생 (5분 간격), 오른쪽 끝 = 지금(실시간 강우) -->
+    <div id="timeline" class="timeline" role="group" aria-label="시점 선택 (2022-08-08 사례 ~ 지금)">
+      <div class="tl-row">
+        <button id="btnPlay" type="button" class="tl-play" aria-label="2022-08-08 사례 재생">▶</button>
+        <input id="tlSlider" type="range" min="0" max="1" step="1" value="1" aria-label="시점 (왼쪽 2022-08-08 사례, 오른쪽 끝 지금)">
+        <button id="btnLive" type="button" class="tl-live">지금</button>
+      </div>
+      <div class="tl-lab small"><span id="tlStart"></span><span id="tlEnd"></span><span class="tl-now">지금</span></div>
+      <div class="tl-opts small">
+        <span id="tlCur" class="tl-cur"></span>
+        <label class="sr-only" for="speed">재생 속도</label>
+        <select id="speed" title="재생 속도">
+          <option value="1">×1</option><option value="10">×10</option>
+          <option value="60" selected>×60</option><option value="180">×180</option><option value="600">×600</option>
+        </select>
+      </div>
     </div>
     <div id="modeBadge" class="badge" role="status"></div>
   </header>
@@ -54,15 +67,6 @@
         <h2 id="nowTitle" class="sr-only">지금 상태</h2>
         <span id="simTime" class="clock-time">--:--</span>
         <span id="rainNow" class="rain-now"></span>
-      </div>
-      <div class="row controls">
-        <button id="btnPlay" type="button">재생</button>
-        <button id="btnReset" type="button">처음으로</button>
-        <label class="sr-only" for="speed">재생 속도</label>
-        <select id="speed">
-          <option value="1">×1</option><option value="10">×10</option>
-          <option value="60" selected>×60</option><option value="180">×180</option><option value="600">×600</option>
-        </select>
       </div>
       <div class="counts-head">반지하 후보 <span id="banjihaCount"></span></div>
       <div id="counts" class="counts" aria-live="polite"></div>
@@ -167,6 +171,6 @@
 </div>
 
 <script src="revit-viewer.js?v=9"></script>
-<script src="app.js?v=24"></script>
+<script src="app.js?v=26"></script>
 </body>
 </html>

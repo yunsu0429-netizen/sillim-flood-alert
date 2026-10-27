@@ -170,18 +170,20 @@ async function refresh() {
   } catch (e) { console.warn(e); }
 }
 
+let loopTimer = 0;
 function loop() {
-  // 재생 중이면 배속에 맞춰 10분 단계를 넘긴다 (×60이면 실제 10초 = 재생 10분)
+  clearTimeout(loopTimer);
+  // 재생 중이면 배속에 맞춰 한 단계(5분)씩 넘긴다 (×60이면 실제 5초 = 재생 5분)
   if (mode === 'replay' && player.playing) {
     const now = Date.now();
-    if (now - player.lastTick >= 600000 / player.speed) {
+    if (now - player.lastTick >= stepMin() * 60000 / player.speed) {
       player.lastTick = now;
       if (player.step >= cfg.replay_times.length - 1) player.playing = false;
       else player.step += 1;
     }
   }
   const wait = mode === 'replay' ? (player.playing ? 250 : 1000) : 15000;
-  refresh().finally(() => setTimeout(loop, wait));
+  refresh().finally(() => { clearTimeout(loopTimer); loopTimer = setTimeout(loop, wait); });
 }
 
 function renderState(st) {
@@ -207,7 +209,7 @@ function renderState(st) {
   const qc = st.qc || [];
   $('qcBox').innerHTML = qc.length ? `<details><summary>입력 자료 확인 필요 ${qc.length}건 (값은 고치지 않음)</summary><ul class="reasons">${qc.map(f =>
     `<li>${f.ts.slice(11, 16)} ${f.kind === 'rain' ? '강우계' : '하수관'} ${f.id}: ${f.value} — ${f.reason}</li>`).join('')}</ul></details>` : '';
-  $('btnPlay').textContent = player.playing ? '일시정지' : '재생';
+  timelineUi(st);
   const keys = ['낮음', '주의', '경고', '위험', '데이터 없음'];
   $('counts').innerHTML = keys.map((k, i) =>
     `<div style="background:${hex(i < 4 ? COLORS[i] : NONE)}"><b>${st.counts[k]}</b>${k}</div>`).join('');
@@ -664,14 +666,40 @@ function seekTo(hhmm) {
   if (i >= 0) { player.step = i; refresh(); }
 }
 
-// ---------- 모드 선택 (실시간 / 2022년 사례) ----------
+// ---------- 시점 막대 (2022-08-08 사례 재생 ~ 지금 실시간을 막대 하나로) ----------
+// 막대 값 0 … N-1 = 재생 단계, N(맨 오른쪽) = 지금(실시간 강우). 막대를 옮기면 그 자료로 바뀐다.
+const stepMin = () => cfg.replay_step_minutes || 10;
+const nSteps = () => cfg.replay_times.length;
+function replayLabel(i) {                                   // 단계 번호 → "8/8 21:35" (자정을 넘으면 8/9)
+  const t0 = cfg.replay_start ? new Date(cfg.replay_start) : new Date(2022, 7, 8, 18, 0);
+  const t = new Date(t0.getTime() + i * stepMin() * 60000);
+  return `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+}
+function timelineUi(st = stateCache) {
+  const live = mode === 'live', sl = $('tlSlider');
+  sl.max = String(nSteps());
+  if (!sl.matches(':active')) sl.value = String(live ? nSteps() : player.step);
+  $('tlStart').textContent = `2022 사례 ${replayLabel(0)}`;
+  $('tlEnd').textContent = replayLabel(nSteps() - 1);
+  $('tlCur').innerHTML = live ? '<b>지금</b> · 실시간 강우'
+    : `<b>${replayLabel(player.step)}</b> · 2022-08-08 사례 (${stepMin()}분 간격)`;
+  $('btnPlay').textContent = player.playing ? '❚❚' : '▶';
+  $('btnPlay').setAttribute('aria-label', player.playing ? '재생 멈춤' : '2022-08-08 사례 재생');
+  $('btnLive').classList.toggle('on', live);
+  $('timeline').classList.toggle('is-live', live);
+}
+function seekStep(v) {                                      // 막대 위치 → 모드·단계
+  if (v >= nSteps()) { setMode('live'); return; }
+  player.step = v;
+  if (mode !== 'replay') setMode('replay'); else { timelineUi(); refresh(); }
+}
+
 function applyModeUi() {
   const live = mode === 'live';
-  for (const btn of document.querySelectorAll('#modeSwitch button')) btn.classList.toggle('on', btn.dataset.mode === mode);
   const badge = $('modeBadge');
   badge.textContent = cfg.modes[mode].label;
   badge.classList.toggle('live', live);
-  document.querySelector('.controls').classList.toggle('hidden', live);
+  timelineUi();
   $('chartHint').textContent = live
     ? '최근 6시간 10분 강우량 (파랑: 신림P·관악구청 관측 평균, 주황: 기상청 예보)'
     : '막대를 클릭하면 그 시각으로 이동합니다.';
@@ -895,13 +923,17 @@ function bindUi() {
   $('btnScenario').onclick = () => openScenario();
   $('closeScen').onclick = () => $('scenPanel').classList.add('hidden');
   for (const b of document.querySelectorAll('#viewSwitch button')) b.onclick = () => setView(b.dataset.view);
-  $('btnPlay').onclick = () => {
-    if (!player.playing && player.step >= cfg.replay_times.length - 1) player.step = 0;
+  $('btnPlay').onclick = async () => {                       // 지금(실시간)에서 누르면 2022 사례 처음부터 재생
+    const wasLive = mode === 'live';
+    if (wasLive || (!player.playing && player.step >= nSteps() - 1)) player.step = 0;
+    if (wasLive) await setMode('replay');
     player.playing = !player.playing;
     player.lastTick = Date.now();
-    refresh();
+    timelineUi();
+    loop();                                                 // 실시간의 긴 대기(15초)를 끊고 바로 재생 주기로
   };
-  $('btnReset').onclick = () => { player.step = 0; player.playing = false; refresh(); };
+  $('tlSlider').oninput = e => { player.playing = false; seekStep(Number(e.target.value)); };
+  $('btnLive').onclick = () => setMode('live');
   $('speed').onchange = e => { player.speed = Number(e.target.value); };
   $('svClose').onclick = () => $('svModal').classList.add('hidden');
   $('topList').onclick = e => { const li = e.target.closest('li'); if (li) select(Number(li.dataset.bid)); };
@@ -926,7 +958,6 @@ async function main() {
   const params = new URLSearchParams(location.search);
   mode = cfg.modes[params.get('mode')] ? params.get('mode') : cfg.default_mode;
   if (mode === 'replay' && params.get('step')) player.step = Math.max(0, Number(params.get('step')) || 0);   // 재생 시점 링크
-  for (const btn of document.querySelectorAll('#modeSwitch button')) btn.onclick = () => setMode(btn.dataset.mode);
   applyModeUi();
   $('notice').textContent = cfg.notice;
   if (cfg.streamlit_url) $('notice').insertAdjacentHTML('beforeend',
@@ -940,7 +971,7 @@ async function main() {
   bindUi();
   if (cfg.static) $('btnScenario').classList.add('hidden');
   await refresh();
-  setTimeout(loop, 1000);
+  loopTimer = setTimeout(loop, 1000);
   // 링크는 건물 고유 ID(gid)로 공유한다. 예전 ?bid= 링크도 열리지만 데이터 갱신 뒤에는 다른 건물일 수 있다.
   const gid = params.get('gid'), bid = params.get('bid');
   if (gid) {

@@ -411,6 +411,8 @@ public sealed class DashboardForm : WinForms.Form
     readonly WinForms.TextBox _warn = new() { Multiline = true, ReadOnly = true, Dock = WinForms.DockStyle.Fill, ScrollBars = WinForms.ScrollBars.Vertical, BorderStyle = WinForms.BorderStyle.None, BackColor = Drawing.Color.White, Font = Theme.F(9.5f) };
     readonly WinForms.ComboBox _roleFilter = new() { DropDownStyle = WinForms.ComboBoxStyle.DropDownList, Width = 110 };
     readonly WinForms.ComboBox _confFilter = new() { DropDownStyle = WinForms.ComboBoxStyle.DropDownList, Width = 90 };
+    static readonly DateTime ReplayFrom = new(2022, 8, 8, 18, 0, 0);       // 2022-08-08 재생 18:00 ~ 다음날 02:00, 목록은 5분 간격
+    const int ReplayMinutes = 8 * 60, ReplayItemMin = 5;
     readonly WinForms.ComboBox _webMode = new() { DropDownStyle = WinForms.ComboBoxStyle.DropDownList, Width = 210 };
     readonly WinForms.TabControl _tabs = new() { Dock = WinForms.DockStyle.Fill, Font = Theme.F(9.5f), Padding = new Drawing.Point(14, 5) };
     readonly WinForms.TabPage _gradeTab = new("정답 비교 (테스트 모델)");
@@ -508,8 +510,8 @@ public sealed class DashboardForm : WinForms.Form
         B("새로고침", () => { Run(_ => { }); _ = FetchWeb(); _ = FetchBarrier(); });
         bar.Controls.Add(new WinForms.Label { Text = "   기준 시각", AutoSize = true, ForeColor = Theme.Muted, Margin = new WinForms.Padding(8, 7, 4, 0) });
         _webMode.Items.Add("실시간");
-        for (int k = 0; k <= 36; k++) _webMode.Items.Add($"2022-08-08 재생 {new DateTime(2022, 8, 8, 18, 0, 0).AddMinutes(10 * k):HH:mm}");
-        _webMode.SelectedIndex = 1 + 16;                                 // 20:40 (웹 재생 기본과 같게)
+        for (int k = 0; k <= ReplayMinutes / ReplayItemMin; k++) _webMode.Items.Add($"2022-08-08 재생 {ReplayFrom.AddMinutes(ReplayItemMin * k):HH:mm}");
+        _webMode.SelectedIndex = 1 + 160 / ReplayItemMin;                // 20:40 (웹 재생 기본과 같게)
         _webMode.SelectedIndexChanged += async (_, _) => await FetchWeb();
         _webMode.Margin = new WinForms.Padding(0, 3, 0, 0);
         _webMode.HandleCreated += (_, _) =>                             // 화면 배율·글꼴에 맞춰 가장 긴 항목이 다 보이게
@@ -1106,7 +1108,13 @@ public sealed class DashboardForm : WinForms.Form
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             var lk = JsonDocument.Parse(await http.GetStringAsync($"{AnalyzeCommand.Server}/api/lookup?gid={_webId}")).RootElement;
             var bid = lk.GetProperty("bid").GetInt32();
-            var q = _webMode.SelectedIndex <= 0 ? "mode=live" : $"mode=replay&step={_webMode.SelectedIndex - 1}";
+            var q = "mode=live";
+            if (_webMode.SelectedIndex > 0)                              // 재생 단계 = 18:00부터 분 ÷ 서버 재생 간격 (서버 설정이 바뀌어도 같은 시각)
+            {
+                var cfg = JsonDocument.Parse(await http.GetStringAsync($"{AnalyzeCommand.Server}/api/config")).RootElement;
+                int stepMin = cfg.TryGetProperty("replay_step_minutes", out var sm) ? sm.GetInt32() : 10;
+                q = $"mode=replay&step={(_webMode.SelectedIndex - 1) * ReplayItemMin / stepMin}";
+            }
             async Task<WebResult> Get(string barrier) =>
                 WebResult.Parse(JsonDocument.Parse(await http.GetStringAsync($"{AnalyzeCommand.Server}/api/scenario/{bid}?{q}&barrier={barrier}")).RootElement);
             _wNone = await Get("none");

@@ -169,6 +169,8 @@ def config():
     return {"default_mode": settings.mode if settings.mode in ("live", "replay") else "live",
             "modes": {"live": {"label": live.data_label}, "replay": {"label": replay_rt.data_label}},
             "replay_times": [t.strftime("%H:%M") for t in replay_rt.times],
+            "replay_start": replay_rt.times[0].isoformat(timespec="minutes"),
+            "replay_step_minutes": int(replay_rt.step.total_seconds() // 60),
             "naver_client_id": settings.naver_map_client_id or None,
             "thresholds": live.p["score"]["thresholds"], "grades": GRADES, "grades_ko": GRADES_KO,
             "gmail": mailer.configured(), "openings_locked": bool(settings.admin_token),
@@ -649,4 +651,13 @@ def revit_model(gid: str, response: Response):
     return m
 
 
-app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
+class _WebFiles(StaticFiles):
+    """웹 화면 파일: 브라우저가 예전 index.html·js를 그대로 쓰지 않게 매번 서버에 확인(바뀌지 않았으면 304)."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers.setdefault("Cache-Control", "no-cache")
+        return resp
+
+
+app.mount("/", _WebFiles(directory=ROOT / "web", html=True), name="web")

@@ -1,7 +1,7 @@
 """실시간 계산 루프와 2022-08-08 재생 데이터.
 
 - LiveRuntime: 서울시 강우·하수관 수위(2분마다 확인)와 기상청 초단기예보(10분마다)로 10분 주기 판정, 알림 규칙에 따라 메일 발송.
-- ReplayRuntime: 2022-08-08 재생 결과를 서버 시작 때 10분 단위로 전부 미리 계산해 둔다.
+- ReplayRuntime: 2022-08-08 재생 결과를 서버 시작 때 engine.replay_step_minutes(5분) 단위로 전부 미리 계산해 둔다.
   재생 시각은 각 사용자의 브라우저가 고르므로 한 사람의 재생 조작이 다른 사람 화면에 영향을 주지 않고,
   재생 중에는 메일을 보내지 않는다. 하수관은 2022-08-08 실측(관악구 수위계 7곳), 강우는 replay.LABEL 참고
   (실측 10분 강우가 있으면 실측, 없으면 가정 하이토그래프).
@@ -69,6 +69,7 @@ class ReplayRuntime(_Base):
         self.series = replay.load_series()
         self.gauges = replay.load_gauges()          # 관악구 서울시 강우량계 (자치구 침수예보 기준)
         self.data_label = replay.LABEL + f" · 하수관 2022-08-08 실측 {len(stations)}곳"
+        self.step = timedelta(minutes=self.p["engine"].get("replay_step_minutes") or self.p["engine"]["cycle_minutes"])
         if replay.LABEL == replay.LABEL_OBS:      # 실측: 12시부터 선행 강우를 쌓고 화면은 18시부터
             self.start, self.end = replay.REPLAY_FROM, replay.REPLAY_TO
         else:
@@ -85,7 +86,7 @@ class ReplayRuntime(_Base):
             g = {k: [x for x in v if x[0] <= t + timedelta(minutes=60)] for k, v in self.gauges.items()} if self.gauges else None
             snaps.append(self.engine.compute(t, self.series, self.series, self.sewer_obs, rq, live=False, gauge_obs=g))
             times.append(t)
-            t += self.cycle
+            t += self.step
         self.times, self.snaps = times, snaps
         log.info("2022-08-08 재생 %d단계 계산 완료", len(snaps))
 

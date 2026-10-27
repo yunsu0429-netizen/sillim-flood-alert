@@ -35,6 +35,7 @@ alerts:
 
 engine:
   cycle_minutes: 10
+  replay_step_minutes: 5           # 2022-08-08 재생 간격 (SWMM 결과 간격 REPORT_STEP 5분에 맞춤, 실시간은 cycle_minutes)
   floor_height_m: 3.0
 
 vworld:                           # 브이월드 국가공간정보 GIS건물통합정보 WFS (2026-10-07 응답으로 확인)
