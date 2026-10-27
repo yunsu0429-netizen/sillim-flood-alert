@@ -36,6 +36,7 @@ public class GenerateCommand : IExternalCommand
             t.SetFailureHandlingOptions(t.GetFailureHandlingOptions().SetFailuresPreprocessor(new AutoResolveJoins()));
             t.Start();
             SharedParams.EnsureScenario(doc);
+            SharedParams.Ensure(doc);                                    // 공간유형 이름표 (바닥에도 바인딩)
             foreach (var webId in webIds)
             {
                 var s = webIds.Count == 1 ? seed! : $"{seed}-{webId[^4..]}";
@@ -103,15 +104,24 @@ public class GenerateCommand : IExternalCommand
         var wallType = doc.GetDefaultElementTypeId(ElementTypeGroup.WallType);
         var made = new List<Element>();
 
-        made.Add(FlatFloor(doc, p, p.Corridor, p.CorridorZ, floorType, ground));
-        if (p.HasHall) made.Add(FlatFloor(doc, p, p.Hall, p.HallZ, floorType, ground));
-        if (p.HasSillStrip) made.Add(FlatFloor(doc, p, p.SillStrip, p.CorridorZ + p.StairSill, floorType, ground));
+        // 특성 창에서 무엇인지 알 수 있게: 계단(경사 바닥)은 유형 이름을 'SF 계단 (경사 바닥)'으로, 모든 요소에 '공간유형' 이름표
+        // (AI 판정 입력에는 유형 이름·매개변수를 넣지 않으므로 판정에 답을 알려 주지 않는다 — FactExtractor)
+        var stairType = StairFloorType(doc, floorType);
+        made.Add(Label(FlatFloor(doc, p, p.Corridor, p.CorridorZ, floorType, ground), p.HasPartition ? "복도 바닥 (앞)" : "복도 바닥"));
+        if (p.HasPartition)                                              // D형: 복도 중간 턱 띠 + 안쪽 복도
+        {
+            made.Add(Label(FlatFloor(doc, p, p.PartStrip, p.CorridorZ + p.PartitionSill, floorType, ground), "턱 (복도 중간)"));
+            made.Add(Label(FlatFloor(doc, p, p.Corridor2, p.CorridorZ, floorType, ground), "복도 바닥 (안쪽)"));
+        }
+        if (p.HasHall) made.Add(Label(FlatFloor(doc, p, p.Hall, p.HallZ, floorType, ground), "입구홀 바닥"));
+        if (p.HasSillStrip) made.Add(Label(FlatFloor(doc, p, p.SillStrip, p.CorridorZ + p.StairSill, floorType, ground), "턱 (계단 아래)"));
         // 계단 = 경사 바닥 (위 끝 u → 아래 끝 u)
-        made.Add(SlopedFloor(doc, p, p.Stair, p.StairBottomU, p.StairBottomZ, p.StairTopU, p.StairTopZ, floorType, ground));
+        made.Add(Label(SlopedFloor(doc, p, p.Stair, p.StairBottomU, p.StairBottomZ, p.StairTopU, p.StairTopZ, stairType, ground),
+            p.Type == "A" ? "계단 (경사 바닥) · 외부 지하계단" : "계단 (경사 바닥)"));
         if (p.HasSteps)                                                  // C형 바깥 오르는 단: 지면(0) → 현관 바닥
-            made.Add(SlopedFloor(doc, p, p.Steps, p.Steps.U0, 0, p.Steps.U1, p.HallZ, floorType, ground));
+            made.Add(Label(SlopedFloor(doc, p, p.Steps, p.Steps.U0, 0, p.Steps.U1, p.HallZ, stairType, ground), "계단 (경사 바닥) · 바깥 오르는 단"));
         if (p.Canopy)                                                    // A형 계단 캐노피
-            made.Add(FlatFloor(doc, p, p.Stair, p.StairTopZ + g.ClearHeight, floorType, ground));
+            made.Add(Label(FlatFloor(doc, p, p.Stair, p.StairTopZ + g.ClearHeight, floorType, ground), "계단 캐노피"));
 
         double wallTop = Math.Max(p.HasHall ? p.HallZ : 0, 0) + g.ClearHeight;
         var (ax, ay) = p.ToXY(p.InteriorWallU0, p.InteriorWallV);
@@ -119,18 +129,23 @@ public class GenerateCommand : IExternalCommand
         var inner = Wall.Create(doc, Line.CreateBound(Coords.Local(ax, ay), Coords.Local(bx, by)), wallType, ground.Id,
             Coords.M(wallTop - p.CorridorZ), Coords.M(p.CorridorZ), false, false);
         NoAutoJoin(inner);
-        made.Add(inner);
+        made.Add(Label(inner, "세대 쪽 벽 (복도 경계)"));
+        Wall? outer = null;
         if (p.OuterWallV is double ov)                                   // 복도가 외벽에서 떨어져 있으면 바깥쪽에도 벽
         {
             var (ox0, oy0) = p.ToXY(p.InteriorWallU0, ov);
             var (ox1, oy1) = p.ToXY(p.InteriorWallU1, ov);
-            var outer = Wall.Create(doc, Line.CreateBound(Coords.Local(ox0, oy0), Coords.Local(ox1, oy1)), wallType, ground.Id,
+            outer = Wall.Create(doc, Line.CreateBound(Coords.Local(ox0, oy0), Coords.Local(ox1, oy1)), wallType, ground.Id,
                 Coords.M(wallTop - p.CorridorZ), Coords.M(p.CorridorZ), false, false);
             NoAutoJoin(outer);
-            made.Add(outer);
+            made.Add(Label(outer, p.HasPartition ? "복도 바깥 벽 (건너편 세대)" : "복도 바깥 벽"));
         }
-
         var notes = new List<string>(p.Notes);
+        // 가져온 외곽 벽은 지표면(0)부터 시작 → 생성한 가장 낮은 바닥 아래면까지 아래끝을 늘린다 (윗끝은 그대로).
+        // 입구 개구부(지면 아래 복도 높이)를 뚫기 전에 해야 그 높이에 벽이 있다
+        doc.Regenerate();
+        var lowest = made.OfType<Floor>().Select(f => f.get_BoundingBox(null)).Where(b => b != null).Select(b => b!.Min.Z).DefaultIfEmpty(double.NaN).Min();
+        if (!double.IsNaN(lowest)) FitOutlineWalls(doc, walls, lowest);
         var opening = EntranceOpening(doc, walls, p, out var why);
         if (opening != null) made.Add(opening); else notes.Add("입구 외벽 개구부를 만들지 못함: " + why);
 
@@ -143,28 +158,30 @@ public class GenerateCommand : IExternalCommand
         for (int k = 0; k < p.Doors.Count; k++)
         {
             var d = p.Doors[k];
-            var (dx, dy) = p.ToXY(d.U, p.InteriorWallV);
+            var host = d.Side < 0 && outer != null ? outer : inner;      // −1 = 복도 건너편(바깥 벽) 세대
+            double wv = host == inner ? p.InteriorWallV : p.OuterWallV!.Value;
+            int toCorridor = host == inner ? +1 : -1;                    // 복도가 벽의 +v 쪽인지 −v 쪽인지
+            var (dx, dy) = p.ToXY(d.U, wv);
             if (sym == null)
             {
-                var (o0x, o0y) = p.ToXY(d.U - d.Width / 2, p.InteriorWallV);
-                var (o1x, o1y) = p.ToXY(d.U + d.Width / 2, p.InteriorWallV);
-                made.Add(doc.Create.NewOpening(inner, Coords.Local(o0x, o0y, p.CorridorZ), Coords.Local(o1x, o1y, p.CorridorZ + 2.1)));
+                var (o0x, o0y) = p.ToXY(d.U - d.Width / 2, wv);
+                var (o1x, o1y) = p.ToXY(d.U + d.Width / 2, wv);
+                made.Add(doc.Create.NewOpening(host, Coords.Local(o0x, o0y, p.CorridorZ), Coords.Local(o1x, o1y, p.CorridorZ + 2.1)));
                 continue;
             }
             var ts = SizedDoor(doc, sym, d.Width);
             if (!ts.IsActive) ts.Activate();
-            var inst = doc.Create.NewFamilyInstance(Coords.Local(dx, dy), ts, inner, ground, StructuralType.NonStructural);
+            var inst = doc.Create.NewFamilyInstance(Coords.Local(dx, dy), ts, host, ground, StructuralType.NonStructural);
             inst.get_Parameter(BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM)?.Set(Coords.M(p.CorridorZ));
             doc.Regenerate();
             bool wantCorridor = d.Swing == "바깥여닫이";                   // 바깥여닫이 = 복도(물 차는 쪽)로 열림
             int side = SwingSide(inst, view, out bool measured);          // +1 = 문짝이 Facing 쪽으로 열림
-            bool facingCorridor = inst.FacingOrientation.X * cx + inst.FacingOrientation.Y * cy > 0;
+            bool facingCorridor = (inst.FacingOrientation.X * cx + inst.FacingOrientation.Y * cy) * toCorridor > 0;
             bool opensCorridor = facingCorridor == (side > 0);
             if (opensCorridor != wantCorridor) { inst.flipFacing(); doc.Regenerate(); }
-            swingLog.Add($"D{k + 1:00} {d.Swing}{(measured ? "" : " (평면 기호로 확인 못 함 — 가정)")}");
-            made.Add(inst);
+            swingLog.Add($"D{k + 1:00} {d.Swing}{(d.Side < 0 ? " · 건너편" : "")}{(measured ? "" : " (평면 기호로 확인 못 함 — 가정)")}");
+            made.Add(Label(inst, "세대 현관문"));
         }
-
         foreach (var e in made) Stamp(e, tag, p);
         foreach (var w in walls)                                         // 건물 대표 객체에도 표시 (지우지는 않음)
         {
@@ -193,19 +210,20 @@ public class GenerateCommand : IExternalCommand
             { WriteIndented = true, Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) }));
         Log.Info($"자동 생성 {webId}: 유형 {p.Type} 시드 {p.Seed}, 객체 {made.Count}개, 복도 {p.CorridorZ}m × 폭 {p.CorridorW}m, 문 {p.Doors.Count}개, 정답 {truthPath}");
         return $"건물 {webId}: 유형 {p.Type} · 시드 {p.Seed}\n객체 {made.Count}개 (복도 바닥 {p.CorridorZ:0.00}m, 폭 {p.CorridorW:0.00}m, 세대 문 {p.Doors.Count}개" +
-               $"{(p.HasHall ? $", 현관 홀 {p.HallZ:0.00}m" : "")}{(p.Canopy ? ", 캐노피" : "")})" +
+               $"{(p.HasHall ? $", 현관 홀 {p.HallZ:0.00}m" : "")}{(p.Canopy ? ", 캐노피" : "")}" +
+               $"{(p.HasPartition ? $", 복도 중간 턱 {p.PartitionSill:0.00}m" : "")}{(p.HasSillStrip ? $", 계단 아래 턱 {p.StairSill:0.00}m" : "")})" +
                (notes.Count > 0 ? "\n참고: " + string.Join(" / ", notes) : "") + $"\n정답: {truthPath}";
     }
 
     /// <summary>생성한 벽이 가져온 외벽과 자동 결합되지 않게 (결합 유지 실패 오류 방지).</summary>
-    static void NoAutoJoin(Wall w)
+    internal static void NoAutoJoin(Wall w)
     {
         WallUtils.DisallowWallJoinAtEnd(w, 0);
         WallUtils.DisallowWallJoinAtEnd(w, 1);
     }
 
     /// <summary>생성 중 결합 오류('요소를 결합된 상태로 유지할 수 없습니다' 등)는 기본 해결(결합 해제)로 자동 처리, 경고는 지운다 (로그에 남김).</summary>
-    sealed class AutoResolveJoins : IFailuresPreprocessor
+    internal sealed class AutoResolveJoins : IFailuresPreprocessor
     {
         public FailureProcessingResult PreprocessFailures(FailuresAccessor fa)
         {
@@ -222,6 +240,39 @@ public class GenerateCommand : IExternalCommand
             }
             return resolved ? FailureProcessingResult.ProceedWithCommit : FailureProcessingResult.Continue;
         }
+    }
+
+    /// <summary>외곽 벽 아래끝을 bottomZ(내부 단위, 절대 높이)로 옮긴다. 윗끝 높이는 그대로 (높이를 그만큼 늘이거나 줄임).
+    /// bottomZ = null → 벽의 기준 레벨(가져올 때 상태)로 되돌림.</summary>
+    internal static void FitOutlineWalls(Document doc, IEnumerable<Wall> walls, double? bottomZ)
+    {
+        foreach (var w in walls)
+        {
+            var lv = doc.GetElement(w.LevelId) as Level;
+            var off = w.get_Parameter(BuiltInParameter.WALL_BASE_OFFSET);
+            var h = w.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM);
+            if (lv == null || off == null || h == null || off.IsReadOnly || h.IsReadOnly) continue;
+            double top = lv.Elevation + off.AsDouble() + h.AsDouble();
+            double newOff = (bottomZ ?? lv.Elevation) - lv.Elevation;
+            if (top - lv.Elevation - newOff < Coords.M(0.5)) continue;
+            off.Set(newOff);
+            h.Set(top - lv.Elevation - newOff);
+        }
+    }
+
+    static T Label<T>(T e, string kind) where T : Element
+    {
+        SharedParams.SetText(e, SharedParams.Kind, kind);
+        return e;
+    }
+
+    /// <summary>계단용 바닥 유형 'SF 계단 (경사 바닥)' (없으면 기본 바닥 유형을 복제). 특성 창 맨 위 유형 이름으로 계단임이 보인다.</summary>
+    internal static ElementId StairFloorType(Document doc, ElementId baseType)
+    {
+        const string name = "SF 계단 (경사 바닥)";
+        var hit = new FilteredElementCollector(doc).OfClass(typeof(FloorType)).Cast<FloorType>().FirstOrDefault(t => t.Name == name);
+        if (hit != null) return hit.Id;
+        return doc.GetElement(baseType) is FloorType ft ? ft.Duplicate(name).Id : baseType;
     }
 
     static void Stamp(Element e, string tag, GenPlan p)
@@ -340,7 +391,7 @@ public class GenerateCommand : IExternalCommand
         return vp;
     }
 
-    static FamilySymbol? DoorSymbol(Document doc)
+    internal static FamilySymbol? DoorSymbol(Document doc)
     {
         var syms = new FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>().ToList();
         var pick = syms.FirstOrDefault(s => s.Name.StartsWith("SF 테스트")) ?? syms.FirstOrDefault();
@@ -363,7 +414,7 @@ public class GenerateCommand : IExternalCommand
     }
 
     /// <summary>폭이 정해진 문 유형 (없으면 복제해서 폭 매개변수를 바꿈).</summary>
-    static FamilySymbol SizedDoor(Document doc, FamilySymbol baseSym, double widthM)
+    internal static FamilySymbol SizedDoor(Document doc, FamilySymbol baseSym, double widthM)
     {
         var name = $"SF 테스트 {Math.Round(widthM * 1000):0}mm";
         var hit = new FilteredElementCollector(doc).OfClass(typeof(FamilySymbol)).Cast<FamilySymbol>()
@@ -404,7 +455,7 @@ public class GenerateCommand : IExternalCommand
     }
 }
 
-/// <summary>입력 창: 유형(A·B·C·무작위)과 시드. 변수 범위는 설정 파일(메모장으로 수정).</summary>
+/// <summary>입력 창: 유형(A·B·C·D·무작위)과 시드. 변수 범위는 설정 파일(메모장으로 수정).</summary>
 static class GenDialog
 {
     public static (string? Type, string? Seed) Ask(List<string> webIds)
@@ -421,8 +472,8 @@ static class GenDialog
         };
         var lt = new WinForms.Label { Left = 12, Top = 60, Width = 80, Text = "유형" };
         var type = new WinForms.ComboBox { Left = 100, Top = 56, Width = 320, DropDownStyle = WinForms.ComboBoxStyle.DropDownList };
-        type.Items.AddRange(new object[] { "A — 외부 지하계단 직접 진입", "B — 지표면 공동현관 + 내부 계단", "C — 지표보다 높은 공동현관 + 내부 계단", "무작위" });
-        type.SelectedIndex = 3;
+        type.Items.AddRange(new object[] { "A — 외부 지하계단 직접 진입", "B — 지표면 공동현관 + 내부 계단", "C — 지표보다 높은 공동현관 + 내부 계단", "D — 시연용 복합 (계단 아래 턱·복도 중간 턱·양쪽 세대 문)", "무작위" });
+        type.SelectedIndex = 4;
         var ls = new WinForms.Label { Left = 12, Top = 96, Width = 80, Text = "시드" };
         var seed = new WinForms.TextBox { Left = 100, Top = 92, Width = 320, PlaceholderText = "비우면 자동 (같은 시드·유형 = 같은 모델)" };
         var rng = new WinForms.LinkLabel { Left = 100, Top = 128, Width = 320, Text = "변수 범위 설정 파일 열기 (메모장)" };
@@ -437,8 +488,8 @@ static class GenDialog
         f.AcceptButton = ok;
         f.CancelButton = cancel;
         if (f.ShowDialog() != WinForms.DialogResult.OK) return (null, null);
-        var t = type.SelectedIndex switch { 0 => "A", 1 => "B", 2 => "C", _ => "무작위" };
-        var s = string.IsNullOrWhiteSpace(seed.Text) ? DateTime.Now.ToString("HHmmss") + new Random().Next(100, 999) : seed.Text.Trim();
+        var t = type.SelectedIndex switch { 0 => "A", 1 => "B", 2 => "C", 3 => "D", _ => "무작위" };
+        var s = string.IsNullOrWhiteSpace(seed.Text) ? DateTime.Now.ToString("HHmmss") + new Random().Next(100, 999) : seed.Text.Normalize(System.Text.NormalizationForm.FormKC).Trim();   // 한글 입력기 전각 숫자(８) → 8
         return (t, s);
     }
 }

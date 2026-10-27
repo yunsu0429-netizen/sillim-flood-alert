@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS openings (
   height_m REAL, barrier_m REAL, source TEXT, note TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS cycles (
   sim_time TEXT PRIMARY KEY, mode TEXT, r60 REAL, i10 REAL, hazard REAL, counts TEXT);
+CREATE TABLE IF NOT EXISTS opening_seeds (jibun TEXT PRIMARY KEY);
 """
 
 
@@ -154,6 +155,23 @@ def add_opening(bid: int, d: dict) -> int:
              d.get("barrier_m"), d.get("source"), d.get("note"), datetime.now().isoformat(timespec="seconds"),
              d.get("quality") or "manual"))
         return cur.lastrowid
+
+
+def delete_opening(bid: int, oid: int) -> bool:
+    """웹에서 입력한 개구부 1개 삭제 (그 건물의 것만). 반환: 지웠는지."""
+    with _lock, conn() as c:
+        return c.execute("DELETE FROM openings WHERE id=? AND bid=?", (oid, bid)).rowcount > 0
+
+
+def seeded(jibun: str) -> bool:
+    """openings.csv 기본 개구부를 이미 한 번 넣은 지번인지 (지운 개구부가 서버 재시작 때 되살아나지 않게)."""
+    with _lock, conn() as c:
+        return c.execute("SELECT 1 FROM opening_seeds WHERE jibun=?", (jibun,)).fetchone() is not None
+
+
+def mark_seeded(jibun: str):
+    with _lock, conn() as c:
+        c.execute("INSERT OR IGNORE INTO opening_seeds VALUES(?)", (jibun,))
 
 
 def all_openings() -> list[dict]:

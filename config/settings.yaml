@@ -180,6 +180,11 @@ scenario:                         # 시나리오 분석 (엔진 2, src/engine/sc
   arrive_eps_m: 0.01              # t_arrive: 문 앞 수심이 이 값 이상
   stair_submergence: true         # 하류 노드가 계단을 잠그면 잠긴 투영면적을 수면 면적에 더함
   record_every_s: 60              # 화면용 노드 수심 기록 간격
+  barrier:                        # 차수판 설계 1차 (src/engine/barrier_plan.py): 유입구마다 설계 수위 + 여유고보다 높게
+    freeboard_m: 0.15             # 여유고 (모델 오차 보완)
+    step_m: 0.05                  # 높이 올림 단위 (제품 규격)
+    max_egress_m: 0.6             # 임시값 (2026-10-27) — 대피로(출입문·계단 입구) 최대 높이. 지자체 기준·제품 규격 확인 후 교체
+    max_window_m: 1.0             # 임시값 (2026-10-27) — 창문 최대 높이
   ai:                             # Revit AI 판정 (src/revit/ai_judge.py) — 키는 .env ANTHROPIC_API_KEY
     model: claude-sonnet-5-5      # 사용자 선택 (2026-10-25). 더 정확히: claude-opus-5-5
     effort: medium

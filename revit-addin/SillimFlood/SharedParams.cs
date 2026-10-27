@@ -4,7 +4,7 @@ using Autodesk.Revit.DB;
 namespace SillimFlood;
 
 /// <summary>공유 매개변수: 공유 매개변수 파일 하나(%APPDATA%\SillimFlood\SillimFlood_SharedParams.txt)에 정의하고
-/// 벽·일반 모델에 인스턴스 매개변수로 바인딩. 이미 있는 이름은 다시 만들지 않는다.</summary>
+/// 벽·일반 모델·창·문에 인스턴스 매개변수로 바인딩. 이미 있는 이름은 다시 만들지 않는다.</summary>
 public static class SharedParams
 {
     public const string Group = "침수위험";
@@ -26,6 +26,7 @@ public static class SharedParams
     public const string DrainCda = "배수구CdA_m2";
     public const string Assumed = "가정값";
     public const string OriginP = "원점";
+    public const string NodesJson = "공간망자료";      // 형상 없는 공간망 노드(계단실·세대·하수 역류)를 JSON으로 외곽 벽에 보관
 
     // 관리 화면(지형·건물 매스) 전용
     public const string Jibun = "지번";
@@ -56,6 +57,7 @@ public static class SharedParams
         (BarrierH, SpecTypeId.Length), (CheckValve, SpecTypeId.String.Text), (Area, SpecTypeId.Area),
         (FloorZ, SpecTypeId.Length), (SpillH, SpecTypeId.Length), (Occupied, SpecTypeId.Boolean.YesNo),
         (DrainCda, SpecTypeId.Number), (Assumed, SpecTypeId.String.Text), (OriginP, SpecTypeId.String.Text),
+        (NodesJson, SpecTypeId.String.Text),
         (Jibun, SpecTypeId.String.Text), (Banjiha, SpecTypeId.Boolean.YesNo), (GradeP, SpecTypeId.String.Text),
         (ScoreP, SpecTypeId.Number), (TFloodP, SpecTypeId.Number), (VulnerableP, SpecTypeId.Boolean.YesNo),
         (Bid, SpecTypeId.String.Text), (DatasetP, SpecTypeId.String.Text), (GradeAt, SpecTypeId.String.Text),
@@ -70,7 +72,8 @@ public static class SharedParams
         "FL_문앞노드ID", "FL_열림방향",
     };
     public static readonly string[] FlLen =
-        { "FL_기준지표면표고_m", "FL_바닥표고_m", "FL_폭B_m", "FL_턱상단표고_m", "FL_상단표고_m", "FL_하단표고_m", "FL_막힘기준수심_m" };
+        { "FL_기준지표면표고_m", "FL_바닥표고_m", "FL_폭B_m", "FL_턱상단표고_m", "FL_상단표고_m", "FL_하단표고_m", "FL_막힘기준수심_m",
+          "FL_차수판높이_m" };
     public static readonly string[] FlArea =
         { "FL_총면적_m2", "FL_제외면적_m2", "FL_유효면적_m2", "FL_강우노출면적_m2", "FL_계단투영면적_m2" };
     public static readonly string[] FlYesNo = { "FL_시나리오B_대상", "FL_관리자검토완료", "FL_관리자확정", "FL_판정대상" };
@@ -109,7 +112,8 @@ public static class SharedParams
         new FilteredElementCollector(doc).OfClass(typeof(SharedParameterElement)).Cast<SharedParameterElement>()
             .FirstOrDefault(e => e.Name == name)?.Id ?? throw new InvalidOperationException("공유 매개변수 없음: " + name);
 
-    static readonly BuiltInCategory[] Cats = { BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_Walls };
+    static readonly BuiltInCategory[] Cats =
+        { BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_Walls, BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Floors };
 
     public static string FilePath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SillimFlood", "SillimFlood_SharedParams.txt");
@@ -138,7 +142,17 @@ public static class SharedParams
             {
                 Definition def = group.Definitions.get_Item(name)
                                  ?? group.Definitions.Create(new ExternalDefinitionCreationOptions(name, spec) { Visible = true });
-                if (IsBound(doc, name)) continue;
+                if (Bound(doc, name) is var (bd, eb) && bd != null)
+                {
+                    // 이미 바인딩됨: 빠진 범주만 더한다 (예전 프로젝트는 창·문 범주 없이 바인딩되어 있음)
+                    var missing = bics.Select(b => Category.GetCategory(doc, b)).Where(c => c != null && !eb!.Categories.Contains(c)).ToList();
+                    if (missing.Count == 0) continue;
+                    foreach (var c in missing) eb!.Categories.Insert(c);
+                    if (!doc.ParameterBindings.ReInsert(bd, eb, GroupTypeId.Data))
+                        throw new InvalidOperationException($"매개변수 범주 추가 실패: {name}");
+                    added++;
+                    continue;
+                }
                 if (!doc.ParameterBindings.Insert(def, app.Create.NewInstanceBinding(cats), GroupTypeId.Data))
                     throw new InvalidOperationException($"매개변수 바인딩 실패: {name}");
                 added++;
@@ -152,12 +166,12 @@ public static class SharedParams
         }
     }
 
-    static bool IsBound(Document doc, string name)
+    static (Definition? Def, ElementBinding? Binding) Bound(Document doc, string name)
     {
         var it = doc.ParameterBindings.ForwardIterator();
         while (it.MoveNext())
-            if (it.Key is Definition d && d.Name == name) return true;
-        return false;
+            if (it.Key is Definition d && d.Name == name) return (d, it.Current as ElementBinding);
+        return (null, null);
     }
 
     // ---- 값 읽기·쓰기 (단위 변환 포함)

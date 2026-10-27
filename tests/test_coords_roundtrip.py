@@ -56,3 +56,17 @@ def test_ingest_rejects_broken_network(tmp_path):
     with pytest.raises(ValueError):
         sync.ingest(bad, tmp_path / "spaces.json")
     assert not (tmp_path / "spaces.json").exists()
+
+
+def test_ingest_doc_without_file_and_bad_scenario_writes_nothing(tmp_path):
+    """Revit '내보내기'가 파일 없이 보낸 내용도 같은 결과. 시나리오 자료가 틀리면 spaces.json도 바꾸지 않는다 (한쪽만 반영 금지)."""
+    doc = json.loads(sync.export("419-1", tmp_path).read_text(encoding="utf-8"))
+    sp = tmp_path / "spaces.json"
+    entry = sync.ingest_doc(doc, "Revit에서 바로", sp)
+    assert "Revit에서 바로" in entry["source"] and sp.exists()
+    sp.unlink()
+    bad = dict(doc, scenario={"scenario_b": {"nodes": [{"id": "hall", "floor_elev_m": 0, "area_effective_m2": 1}],
+                                             "links": [{"id": "L1", "type": "계단", "from": "없음", "to": "hall"}], "doors": []}})
+    with pytest.raises(ValueError, match="시나리오"):
+        sync.ingest_doc(bad, "x", sp)
+    assert not sp.exists()

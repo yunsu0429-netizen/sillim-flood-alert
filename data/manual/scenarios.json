@@ -4,28 +4,77 @@
   "buildings": {
     "1983193398804417340300000000": {
       "jibun": "419-1",
-      "datum_elevation_m": null,
-      "reviewed": false,
+      "source": "Revit 반지하 자동 생성(테스트) — 실제 건물 구조 아님",
       "is_test": true,
-      "test_meta": {"type": "manual-example", "seed": null},
-      "source": "시험용 예시: 개구부는 data/manual/openings.csv(스트리트뷰 추정), 지하 구조는 가정값 — 현장 실측 아님",
-      "scenario_a": {
-        "openings": [
-          {"id": "W1", "sill_elev_m": 0.14, "barrier_installed": false, "barrier_height_m": 0.0}
-        ]
+      "test_meta": {
+        "type": null,
+        "seed": null
       },
       "scenario_b": {
         "nodes": [
-          {"id": "N01", "name": "지하 공용복도", "floor_elev_m": -1.20, "area_effective_m2": 8.0, "area_rain_exposed_m2": 0.0}
+          {
+            "id": "N01",
+            "name": "현관홀",
+            "floor_elev_m": 0.6,
+            "area_effective_m2": 2.542,
+            "area_rain_exposed_m2": 0
+          },
+          {
+            "id": "N02",
+            "name": "반지하 복도/실",
+            "floor_elev_m": -1.1,
+            "area_effective_m2": 10.178,
+            "area_rain_exposed_m2": 0
+          }
         ],
         "links": [
-          {"id": "L01", "type": "계단", "from": "GROUND", "to": "N01", "width_m": 1.2, "crest_elev_m": 0.0,
-           "top_elev_m": 0.0, "bottom_elev_m": -1.20, "plan_area_m2": 2.1, "area_rain_exposed_m2": 0.0, "inlet_door": "없음"}
+          {
+            "id": "L01",
+            "type": "유입구",
+            "from": "GROUND",
+            "to": "N01",
+            "width_m": 1.1,
+            "crest_elev_m": 0.6,
+            "inlet_door": "없음"
+          },
+          {
+            "id": "L02",
+            "type": "계단",
+            "from": "N01",
+            "to": "N02",
+            "width_m": 1.2,
+            "crest_elev_m": 0.6,
+            "top_elev_m": 0.6,
+            "bottom_elev_m": -1.1,
+            "plan_area_m2": 2.959,
+            "area_rain_exposed_m2": 0
+          }
         ],
         "doors": [
-          {"id": "D01", "unit": "B01호", "node": "N01", "swing": "미상"}
+          {
+            "id": "D01",
+            "unit": "B01호",
+            "node": "N02",
+            "swing": "바깥여닫이",
+            "block_depth_m": 0.26
+          },
+          {
+            "id": "D02",
+            "unit": "B02호",
+            "node": "N02",
+            "swing": "안여닫이",
+            "block_depth_m": 0.47
+          },
+          {
+            "id": "D03",
+            "unit": "B03호",
+            "node": "N02",
+            "swing": "바깥여닫이",
+            "block_depth_m": 0.26
+          }
         ]
-      }
+      },
+      "reviewed": false
     }
   }
 }

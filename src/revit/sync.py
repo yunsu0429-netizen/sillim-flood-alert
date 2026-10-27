@@ -33,11 +33,14 @@ def _static():
 
 
 def _find(st, key: str):
+    """gid 또는 신림동 지번 ('419-1', '신림동 419-1', '서울특별시 관악구 신림동 419-1' 모두 됨). 없으면 LookupError."""
+    key = str(key).strip()
     hit = st[st.gid.astype(str) == key]
     if not len(hit):
-        hit = st[st.jibun == key]
+        j = key.split("신림동")[-1].strip().replace(" ", "")
+        hit = st[st.jibun == j]
     if not len(hit):
-        raise SystemExit(f"건물 없음: {key} (gid 또는 신림동 지번)")
+        raise LookupError(f"건물 없음: {key} (gid 또는 신림동 지번)")
     return hit.iloc[0]
 
 
@@ -70,10 +73,20 @@ def export(key: str, out_dir: Path) -> Path:
     from src.engine.forecast import RiskEngine
     from src.alerts import subscriptions
     params = load_params()
-    st = _static()
-    r = _find(st, key)
-    eng = RiskEngine(params, st, [])
+    eng = RiskEngine(params, _static(), [])
     eng.set_openings(subscriptions.all_openings())
+    doc = build_doc(key, eng, params)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{doc['web_id']}.json"
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    log.info("내보냄 %s (%s, 노드 %d개) → %s", doc["jibun"], doc["web_id"], len(doc["nodes"]), path)
+    return path
+
+
+def build_doc(key: str, eng, params=None) -> dict:
+    """건물 1동 → 교환 파일 내용 (Revit '가져오기'가 읽는 형식). eng = 개구부가 들어간 RiskEngine (판정 서버의 것을 그대로 써도 됨)."""
+    params = params or load_params()
+    r = _find(eng.static, key)
     bid = int(eng.static.index[eng.static.gid.astype(str) == str(r.gid)][0])
     info = eng.indoor_static(bid)
     c = r.geometry.centroid
@@ -93,20 +106,25 @@ def export(key: str, out_dir: Path) -> Path:
            "building": {"footprint": ring, "floors_down": int(r.floors_down), "floors_up": int(r.floors_up),
                         "height_m": float(r.height_m)},
            "nodes": nodes}
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{r.gid}.json"
-    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    log.info("내보냄 %s (%s, 노드 %d개) → %s", r.jibun, r.gid, len(nodes), path)
-    return path
+    return doc
 
 
 def ingest(path: Path, spaces_path: Path | None = None) -> dict:
     """Revit에서 내보낸 교환 파일 → spaces.json 그 건물 항목 통째 교체. 반환: 새 항목."""
     doc = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    return ingest_doc(doc, Path(path).name, spaces_path)
+
+
+def ingest_doc(doc: dict, src_name: str, spaces_path: Path | None = None, st=None) -> dict:
+    """교환 파일 내용(dict) → spaces.json·scenarios.json. Revit '내보내기'가 판정 서버로 바로 보낼 때도 이것 (파일 없이).
+    시나리오 자료는 쓰기 전에 먼저 검사한다 (한쪽만 바뀌지 않게)."""
     if doc.get("schema") != SCHEMA:
         raise ValueError(f"형식이 다름: {doc.get('schema')} (기대 {SCHEMA})")
-    st = _static()
-    r = _find(st, str(doc["web_id"]))
+    st = _static() if st is None else st
+    try:
+        r = _find(st, str(doc["web_id"]))
+    except LookupError as e:
+        raise ValueError(str(e))
     if str(r.gid) != str(doc["web_id"]):
         raise ValueError("web_id는 gid여야 함 (지번 불가)")
     o = doc["origin"]
@@ -115,9 +133,14 @@ def ingest(path: Path, spaces_path: Path | None = None) -> dict:
         raise ValueError(f"원점이 이 건물 중심과 다름 ({o['x']:.1f},{o['y']:.1f}) vs ({c.x:.1f},{c.y:.1f})")
     nodes = [{k: d[k] for k in (*NODE_KEYS, "position") if k in d and d[k] is not None} for d in doc["nodes"]]
     indoor.build(nodes)                                          # 엔진 규칙 검사 (고리·끊긴 입구 등) — 실패하면 예외
+    if doc.get("scenario") is not None:
+        from src.engine import scenario_data
+        b = scenario_data.parse_building(str(r.gid), {"jibun": r.jibun} | {k: v for k, v in doc["scenario"].items() if k != "source"})
+        if b.errors:
+            raise ValueError("시나리오 자료 오류: " + "; ".join(b.errors))
     sp = Path(spaces_path) if spaces_path else _spaces_path()
     data = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {"buildings": {}}
-    entry = {"jibun": r.jibun, "source": f"Revit 내보내기 {doc.get('exported_at', '')} ({Path(path).name})", "nodes": nodes}
+    entry = {"jibun": r.jibun, "source": f"Revit 내보내기 {doc.get('exported_at', '')} ({src_name})", "nodes": nodes}
     fp = (doc.get("building") or {}).get("footprint")
     if fp:
         entry["revit_footprint_local_m"] = fp          # Revit에서 고친 외곽선 (건물 기준 m) — 기록용
@@ -127,7 +150,7 @@ def ingest(path: Path, spaces_path: Path | None = None) -> dict:
     log.info("spaces.json %s %s: 노드 %d개 (이전 %s) — 실행 중인 서버는 20초 안에 자동 반영",
              "교체" if old else "추가", r.jibun, len(nodes), len(old["nodes"]) if old else "없음")
     if doc.get("scenario") is not None:
-        ingest_scenario(str(r.gid), r.jibun, doc["scenario"], Path(path).name)
+        ingest_scenario(str(r.gid), r.jibun, doc["scenario"], src_name)
     return entry
 
 

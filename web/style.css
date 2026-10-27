@@ -139,11 +139,10 @@ details.more[open] > summary::after { transform: rotate(180deg); }
 .qc { color: var(--warn); }
 
 /* ---------- 건물 상세 · 시나리오 ---------- */
-#right, #scenPanel {
-  top: 12px; right: 12px; width: 380px; max-height: calc(100% - 24px); overflow: auto; padding: var(--sp-4); z-index: 5;
-  overscroll-behavior: contain;
+#scenPanel {
+  top: 12px; left: calc(var(--left-w) + 24px); width: 440px; max-height: calc(100% - 24px); overflow: auto; padding: var(--sp-4);
+  z-index: 35; overscroll-behavior: contain;                                 /* 건물 화면 위에도 뜸 */
 }
-#scenPanel { right: auto; left: calc(var(--left-w) + 24px); width: 440px; z-index: 6; }
 .panel-title { font-size: var(--fs-md); font-weight: 800; margin-bottom: 4px; }
 .close {
   position: absolute; top: 8px; right: 8px; min-height: 36px; width: 36px; padding: 0;
@@ -185,6 +184,9 @@ ul.reasons { font-size: var(--fs-sm); padding-left: 18px; margin: 6px 0; }
 .scen-warn { color: #b45309; }
 .scen-err { color: var(--danger); }
 .scen-hit { color: var(--danger); font-weight: 700; }
+.bcmp { border-color: #f0a35e; }
+.bcmp table { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); margin-top: 6px; }
+.bcmp th, .bcmp td { border-bottom: 1px solid var(--line); padding: 4px; text-align: left; vertical-align: top; }
 
 /* ---------- 범례 ---------- */
 #legend {
@@ -201,12 +203,62 @@ ul.reasons { font-size: var(--fs-sm); padding-left: 18px; margin: 6px 0; }
 .attrib { margin-top: 4px; font-size: 10.5px; color: var(--muted); }
 
 /* ---------- 거리뷰 모달 ---------- */
-.modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; z-index: 20; }
+.modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; z-index: 40; }
 .modal-body { position: relative; background: var(--surface); border-radius: var(--radius); padding: var(--sp-4); width: min(900px, 94vw); max-height: 94vh; overflow: auto; }
 #pano { width: 100%; height: min(420px, 50vh); background: #ddd; border-radius: var(--radius-sm); }
 .opening { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; font-size: var(--fs-xs); }
 .opening label { display: flex; flex-direction: column; gap: 3px; }
 .opening .wide { grid-column: span 2; }
+
+/* ---------- Revit 모델 뷰어 ---------- */
+.rv-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; margin-top: var(--sp-3);
+  padding: 10px 12px; text-align: left; border-color: var(--accent); background: var(--accent-soft);
+}
+.rv-card b { color: var(--accent); }
+.rv-none { margin-top: var(--sp-2); }
+/* 건물 화면: 지도 대신 전체 화면 — 왼쪽 정보 · 가운데 3D · 오른쪽 범례·요소·물 흐름 */
+.bld-page { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; background: var(--bg); }
+.bld-head { display: flex; align-items: center; gap: var(--sp-3); padding: 10px var(--sp-4); background: var(--surface);
+  border-bottom: 1px solid var(--line); }
+.bld-back { flex: none; font-weight: 700; }
+.bld-title { min-width: 0; }
+.bld-title h2 { font-size: var(--fs-lg); font-weight: 800; margin: 0; }
+.bld-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 380px) 1fr 300px; gap: var(--sp-3); padding: var(--sp-3); }
+.bld-info { min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: var(--sp-4); }
+.bld-info .d-addr { padding-right: 0; }
+.rv-view { position: relative; min-height: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden;
+  background: linear-gradient(#eef3f9, #f8fafc); }
+.rv-canvas { position: absolute; inset: 0; }
+.rv-canvas canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.rv-home { position: absolute; top: 8px; left: 8px; min-height: 32px; font-size: var(--fs-xs); }
+.rv-hint { position: absolute; left: 8px; bottom: 6px; right: 8px; pointer-events: none; }
+.rv-side { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.rv-legend { display: flex; flex-direction: column; gap: 2px; }
+.rv-lg { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); min-height: 26px; cursor: pointer; }
+.rv-lg input { width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
+.rv-lg i { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, .2); flex: none; }
+.rv-water { margin: 0 0 var(--sp-3); border-color: color-mix(in srgb, #3a88e4 45%, var(--line)); }
+.rv-water .rv-dl { grid-template-columns: 1fr auto; font-size: var(--fs-xs); gap: 3px 8px; margin: 6px 0 0; }
+.rv-water .rv-dl dd { text-align: right; font-variant-numeric: tabular-nums; }
+.rv-tl { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.rv-tl input[type=range] { flex: 1; min-height: 0; padding: 0; accent-color: #3a88e4; }
+.rv-play { min-height: 32px; min-width: 40px; padding: 2px 8px; }
+.rv-tl-lab { display: flex; justify-content: space-between; margin: 2px 0 4px 48px; }
+.rv-clock { position: absolute; top: 8px; right: 8px; padding: 6px 10px; border-radius: var(--radius-sm); font-size: var(--fs-sm);
+  background: rgba(255, 255, 255, .9); border: 1px solid var(--line); pointer-events: none; font-variant-numeric: tabular-nums; }
+.rv-clock b { color: #1d5fbf; font-size: 16px; margin-right: 4px; }
+.rv-water, .rv-scen { font-size: var(--fs-sm); }
+.rv-scen { margin-top: var(--sp-3); }
+.op-del { min-height: 28px; padding: 2px 10px; font-size: var(--fs-xs); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); margin-left: 4px; }
+.op-del:hover { border-color: var(--danger); }
+
+@media (max-width: 1100px) and (min-width: 761px) {
+  .bld-main { grid-template-columns: 340px 1fr; grid-template-rows: 1fr auto; }
+  .bld-main .rv-side { grid-column: 2; max-height: 34vh; }
+  .bld-info { grid-row: span 2; }
+}
 
 /* ---------- 휴대폰: 왼쪽 패널 → 아래 시트 ---------- */
 @media (max-width: 760px) {
@@ -230,14 +282,18 @@ ul.reasons { font-size: var(--fs-sm); padding-left: 18px; margin: 6px 0; }
   .brand { font-size: var(--fs-md); }
   .sub { display: none; }
   #modeSwitch { margin-top: var(--sp-2); }
-  #right, #scenPanel {
+  #scenPanel {
     top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 85dvh;
-    border-radius: 16px 16px 0 0; z-index: 8; padding-bottom: calc(var(--sp-4) + env(safe-area-inset-bottom));
+    border-radius: 16px 16px 0 0; z-index: 35; padding-bottom: calc(var(--sp-4) + env(safe-area-inset-bottom));
   }
   #legend { left: 12px; right: 12px; bottom: auto; top: calc(62px + env(safe-area-inset-top)); max-width: none; padding: 6px 10px; }
   #legend .lg:nth-child(n+6) { display: none; }      /* 휴대폰은 등급 색만 (나머지는 '지도 읽는 법') */
   .attrib { display: none; }
   dl { grid-template-columns: 92px 1fr; }
+  .bld-main { display: flex; flex-direction: column; overflow: auto; padding: var(--sp-2); }
+  .bld-main .rv-view { order: -1; height: 48dvh; flex: none; }              /* 휴대폰: 3D 위, 정보·범례 아래로 이어짐 */
+  .bld-info, .rv-side { overflow: visible; flex: none; }
+  .bld-title h2 { font-size: var(--fs-md); }
 }
 
 /* ---------- 다크 모드 ---------- */
@@ -254,6 +310,9 @@ ul.reasons { font-size: var(--fs-sm); padding-left: 18px; margin: 6px 0; }
   .badge.live { background: #163222; }
   .tag-test { background: #4a3b0f; color: #f2d77a; }
   .sheet-handle span { background: #4a5562; }
+  .rv-view { background: linear-gradient(#1a222c, #10161d); }
+  .rv-clock { background: rgba(24, 32, 42, .9); }
+  .rv-clock b { color: #8cbcff; }
 }
 
 @media (prefers-reduced-motion: reduce) {

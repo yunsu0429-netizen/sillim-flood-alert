@@ -1,7 +1,7 @@
 """시나리오 B: 지하 유입 + 세대 현관문 막힘 — 저류(pond) 노드 그래프 (엔진 2, 시나리오 분석 전용).
 
   근거: 기술근거_문서.md (日 국토교통성 2002 「地下空間における浸水対策ガイドライン」 G-2·G-4·G-12)
-  연결 유량  Q = c·B·H^e  (c 1.59, e 1.65, SI 단위). H = 상류 수위 − 턱 상단 표고.
+  연결 유량  Q = c·B·H^e  (c 1.59, e 1.65, SI 단위). H = 상류 수위 − 턱 상단 표고(차수판이 있으면 + 차수판 높이).
              턱이 잠기면 H_eff = 높은 쪽 수위 − max(턱, 낮은 쪽 수위), 높은 쪽 → 낮은 쪽 (프로젝트 가정)
              GROUND 쪽으로는 빠지지 않음 (배수 무시). 내부 턱·계단에도 같은 식 (프로젝트 가정)
   계단       저장 0인 연결 — 넘은 물은 같은 단계에 하류 노드로. 하류 노드가 계단을 잠그면 잠긴 투영면적을 수면 면적에 더함
@@ -91,7 +91,7 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
     t0 = t[0] if t_start_min is None else t_start_min * 60.0
     tend = t[-1]
     cur, next_rec = t0, t0
-    min_inlet = min((l.crest_elev_m for l in inlets), default=math.inf)
+    min_inlet = min((l.top_m for l in inlets), default=math.inf)
 
     def h_at(s):
         return float(np.interp(s, t, h))
@@ -124,15 +124,15 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
         for l in links:
             dn = k_of[l.to_id]
             if l.from_id == GROUND:
-                H = hg - max(l.crest_elev_m, wse[dn])
-                if hg > l.crest_elev_m and t_inflow is None:
+                H = hg - max(l.top_m, wse[dn])
+                if hg > l.top_m and t_inflow is None:
                     t_inflow = cur
                 if H > 0:
                     flows.append((None, dn, c * l.width_m * H ** e * step))
                 continue
             up = k_of[l.from_id]
             hi, lo = (up, dn) if wse[up] >= wse[dn] else (dn, up)
-            H = wse[hi] - max(l.crest_elev_m, wse[lo])
+            H = wse[hi] - max(l.top_m, wse[lo])
             if H > 0:
                 q = c * l.width_m * H ** e * step
                 flows.append((hi, lo, q))
@@ -141,7 +141,7 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
         scale = np.ones(N)
         for k in range(N):
             if out_req[k] > 0:
-                crests = [l.crest_elev_m for l in links if l.from_id != GROUND and
+                crests = [l.top_m for l in links if l.from_id != GROUND and
                           (k_of[l.from_id] == k or k_of[l.to_id] == k)]
                 floor_d = max(0.0, min(crests) - z[k]) if crests else 0.0
                 avail = max(0.0, V[k] - stage[k].volume(floor_d))

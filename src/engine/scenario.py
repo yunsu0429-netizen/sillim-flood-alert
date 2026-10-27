@@ -5,6 +5,8 @@
   시나리오 A: 모든 반지하 (scenarios.json 개구부가 없으면 기존 문턱·차수판 값)
   시나리오 B: scenarios.json에 지하 자료가 있는 건물만 — 나머지는 '데이터 없음'
 """
+from dataclasses import replace
+
 import numpy as np
 
 from src.engine import scenario_a, scenario_b, scenario_data
@@ -32,6 +34,23 @@ def _a_vector(times_min, depth, top):
     return out
 
 
+def _kind(opening_id: str) -> str:
+    """시나리오 A 개구부 종류 추정 (차수판 최대 높이: 창 / 문)."""
+    s = opening_id.lower()
+    return "door" if ("door" in s or "문" in s or s.startswith("d")) and "window" not in s else "window"
+
+
+def _bar(mode: str, design: dict | None, id_: str, kind: str, crest: float, existing: float) -> float:
+    """차수판 높이: none = 0, plan = max(현재, 설계 높이(최고 수심 + 여유고, 최대 높이 제한)) — barrier_plan과 같은 식."""
+    if mode == "none":
+        return 0.0
+    if mode != "plan" or not design:
+        return existing
+    from src.engine import barrier_plan as bp           # barrier_plan이 이 모듈을 쓰므로 여기서
+    it = bp._item("A", id_, kind, crest, None, existing, design["peak_m"], bp.DEFAULTS | (design.get("cfg") or {}))
+    return max(existing, it["plan_m"])
+
+
 class Scenarios:
     def __init__(self, cfg: dict, path=None):
         self.cfg = cfg
@@ -50,8 +69,10 @@ class Scenarios:
         self._cache.clear()
         return True
 
-    def building(self, engine, snap, bid: int) -> dict:
-        """건물 1동의 시나리오 A·B 결과."""
+    def building(self, engine, snap, bid: int, barrier: str = "as_is", design: dict | None = None) -> dict:
+        """건물 1동의 시나리오 A·B 결과.
+        barrier: as_is = 모델 그대로 / none = 차수판 모두 뺌 / plan = 차수판 설계안 적용 (위치마다 max(현재, 설계 높이)).
+        plan이면 design = {"peak_m": 설계 수위, "cfg": barrier_plan 설정}."""
         st = engine.static
         gid = str(st.gid.iloc[bid]) if "gid" in st.columns else None
         sb_ = self.buildings.get(gid)
@@ -67,6 +88,17 @@ class Scenarios:
             return out | {"scenario_a": None, "scenario_b": None, "note": "엔진 1 SWMM 수심이 꺼져 있음"}
         tm, h, rain = s["times_min"], s["depth"][0], s["rain_mm"]
         ops = sb_.openings if sb_ and sb_.openings else scenario_a.from_existing(m.sill[bid], m.barrier[bid])
+        if barrier != "as_is" and sb_ and sb_.nodes:
+            sb_ = replace(sb_, links=[replace(l, barrier_m=_bar(barrier, design, l.id, "stair" if l.type == "계단" else "inlet",
+                                                                l.crest_elev_m, l.barrier_m) if l.is_inlet else l.barrier_m)
+                                      for l in sb_.links])
+        if barrier != "as_is":
+            ops = [replace(o, barrier_installed=(hb := _bar(barrier, design, o.id, _kind(o.id), o.sill_elev_m,
+                                                           o.barrier_height_m if o.barrier_installed else 0.0)) > 0,
+                           barrier_height_m=hb) for o in ops]
+        out["barrier_mode"] = barrier
+        out["barriers"] = {"openings": {o.id: (o.barrier_height_m if o.barrier_installed else 0.0) for o in ops},
+                           "links": {l.id: l.barrier_m for l in sb_.links if l.is_inlet} if sb_ and sb_.nodes else {}}
         a = scenario_a.evaluate(ops, tm, h)
         a["opening_source"] = "scenarios.json" if sb_ and sb_.openings else f"기존 개구부 자료 ({m.op_quality[bid]})"
         b = None

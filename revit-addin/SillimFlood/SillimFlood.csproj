@@ -8,6 +8,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWindowsForms>true</UseWindowsForms>  <!-- 반지하 자동 생성 입력 창 -->
+    <UseWPF>true</UseWPF>  <!-- 리본 아이콘 (BitmapSource) -->
     <AssemblyName>SillimFlood</AssemblyName>
     <RootNamespace>SillimFlood</RootNamespace>
     <OutputPath>bin\Revit$(RevitVersion)\</OutputPath>
@@ -21,6 +22,7 @@
     <!-- WinForms의 암묵적 using이 Revit 형식(Application, Color)과 겹치므로 빼고, 필요한 곳만 별칭으로 쓴다 -->
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
+    <Using Include="System.IO" />  <!-- UseWPF가 빼는 것을 되살림 -->
   </ItemGroup>
 
   <ItemGroup>

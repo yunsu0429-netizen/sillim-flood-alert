@@ -60,10 +60,16 @@ class Link:
     plan_area_m2: float = 0.0                        # 계단 수평투영면적 (잠김 보정)
     area_rain_exposed_m2: float = 0.0
     inlet_door: str | None = None                    # 기록만 — 계산에서는 항상 열림
+    barrier_m: float = 0.0                           # 그 연결에 놓인 차수판 높이 (턱 상단에서 잼, 차수판 설계 barrier_plan)
 
     @property
     def is_inlet(self) -> bool:
         return self.from_id == GROUND
+
+    @property
+    def top_m(self) -> float:
+        """물이 넘어야 하는 높이 = 턱 상단 + 차수판."""
+        return self.crest_elev_m + self.barrier_m
 
 
 @dataclass
@@ -162,7 +168,7 @@ def parse_building(gid: str, d: dict) -> Building:
             b.links.append(Link(str(l["id"]), l.get("type"), str(l.get("from")), str(l.get("to")), wd, cz, top, bot,
                                 _num(l, "plan_area_m2", E, w, required=False, minimum=0) or 0.0,
                                 _num(l, "area_rain_exposed_m2", E, w, required=False, minimum=0) or 0.0,
-                                l.get("inlet_door")))
+                                l.get("inlet_door"), _num(l, "barrier_m", E, w, required=False, minimum=0) or 0.0))
     for r in sb.get("doors") or []:
         w = f"문 {r.get('id')}"
         if not ID_RE["door"].match(str(r.get("id", ""))):

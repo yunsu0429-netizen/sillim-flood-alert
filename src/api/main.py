@@ -1,5 +1,6 @@
 """FastAPI 서버. 실행: .venv\\Scripts\\python -m uvicorn src.api.main:app --port 5173"""
 import asyncio
+import json
 import csv
 import logging
 import math
@@ -80,7 +81,7 @@ async def _watch_spaces(every_s: int = 20):
 
 
 def _seed_openings():
-    """data/manual/openings.csv의 수동 개구부를 DB에 한 번만 넣는다 (건물에 개구부가 없을 때만)."""
+    """data/manual/openings.csv의 수동 개구부를 DB에 한 번만 넣는다 (지번마다 한 번 — 웹에서 지운 개구부는 되살리지 않음)."""
     path = MANUAL / "openings.csv"
     if not path.exists():
         return
@@ -93,9 +94,11 @@ def _seed_openings():
             log.warning("openings.csv 지번 %s 없음", row["jibun"])
             continue
         bid = int(hit.iloc[0].bid)
-        if bid not in seeded and subscriptions.openings_for(bid):
+        if bid not in seeded and (subscriptions.seeded(row["jibun"]) or subscriptions.openings_for(bid)):
+            subscriptions.mark_seeded(row["jibun"])        # 이미 넣었거나 사람이 입력·삭제한 건물 — 다시 넣지 않음
             continue
         seeded.add(bid)
+        subscriptions.mark_seeded(row["jibun"])
         num = lambda k: float(row[k]) if row.get(k) else None
         subscriptions.add_opening(bid, {"kind": row["kind"], "sill_above_ground_m": num("sill_above_ground_m"),
                                         "width_m": num("width_m"), "height_m": num("height_m"),
@@ -437,6 +440,30 @@ def add_opening(bid: int, req: OpeningReq, x_admin_token: str | None = Header(de
     return {"id": oid}
 
 
+@app.get("/api/building/{bid}/openings")
+def list_openings(bid: int, response: Response):
+    """이 건물의 웹 입력 개구부(거리뷰 판독 등)와, 판정 엔진이 실제로 쓰는 문턱·출처 (Revit 뷰어가 5초마다 확인)."""
+    if not 0 <= bid < len(live.engine.static):
+        raise HTTPException(404, "건물 없음")
+    response.headers["Cache-Control"] = "no-store"
+    m = live.engine.model
+    sill = float(m.sill[bid])
+    return {"openings": subscriptions.openings_for(bid),
+            "engine": {"sill_m": None if sill != sill else round(sill, 3), "barrier_m": round(float(m.barrier[bid]), 3),
+                       "quality": str(m.op_quality[bid])}}
+
+
+@app.delete("/api/building/{bid}/openings/{oid}")
+def delete_opening(bid: int, oid: int, x_admin_token: str | None = Header(default=None)):
+    """웹에서 입력한 개구부 삭제 (입력과 같은 관리자 권한). 판정은 바로 다시 계산."""
+    if settings.admin_token and not secrets.compare_digest(x_admin_token or "", settings.admin_token):
+        raise HTTPException(403, "개구부 삭제는 관리자만 할 수 있습니다 (관리자 링크로 접속하세요)")
+    if not subscriptions.delete_opening(bid, oid):
+        raise HTTPException(404, "이 건물에 그 개구부가 없습니다")
+    _refresh_openings()
+    return {"deleted": oid}
+
+
 def _refresh_openings():
     """개구부가 바뀌면 평균 대체값이 달라지므로 실시간은 즉시, 재생은 백그라운드로 다시 계산."""
     live.refresh_openings()
@@ -451,13 +478,36 @@ def scenario_summary(mode: str = "live", step: int = 0):
     return scen.summary(rt.engine, s)
 
 
+_design_peaks: dict[int, float | None] = {}               # 설계 수위 (2022-08-08 재생 전체 최고 수심) — 재생 자료는 바뀌지 않으므로 건물별로 한 번만
+
+
+def _design_peak(bid: int) -> float | None:
+    if bid not in _design_peaks:
+        from src.engine import barrier_plan as bp
+        pk = bp.design_peak(replay_rt.engine, replay_rt.snaps, bid)
+        _design_peaks[bid] = None if pk is None else pk["peak_m"]
+    return _design_peaks[bid]
+
+
 @app.get("/api/scenario/{bid}")
-def scenario_building(bid: int, mode: str = "live", step: int = 0):
+def scenario_building(bid: int, mode: str = "live", step: int = 0, barrier: str = "as_is"):
+    """barrier: as_is(모델 그대로) · none(차수판 없음) · plan(차수판 설계안 적용 — 설계 수위 = 2022-08-08 재생 최고 수심)."""
+    if barrier not in ("as_is", "none", "plan"):
+        raise HTTPException(400, f"알 수 없는 barrier: {barrier}")
     rt, s, _ = _view(mode, step)
     if not 0 <= bid < len(rt.engine.static):
         raise HTTPException(404, "건물 없음")
     scen.reload_if_changed()
-    return scen.building(rt.engine, s, bid)
+    design = None
+    if barrier == "plan":
+        peak = _design_peak(bid)
+        if peak is None:
+            raise HTTPException(409, "엔진 1 SWMM 수심이 꺼져 있어 설계 수위를 구할 수 없습니다")
+        design = {"peak_m": peak, "cfg": live.p["scenario"].get("barrier") or {}}
+    out = scen.building(rt.engine, s, bid, barrier=barrier, design=design)
+    if design:
+        out["design_peak_m"] = round(design["peak_m"], 3)
+    return out
 
 
 @app.post("/api/scenario/tests/delete")
@@ -501,21 +551,102 @@ async def revit_analyze(request: Request):
 
 @app.post("/api/revit/ingest")
 async def revit_ingest(request: Request):
-    """Revit 대시보드 '웹에 반영': 내보낸 교환 파일 → spaces.json·scenarios.json (src.revit.sync ingest와 같음). localhost 전용."""
+    """Revit '내보내기'(교환 파일 내용) 또는 대시보드 '웹에 반영'(파일 경로) → spaces.json·scenarios.json. localhost 전용."""
     if (request.client.host if request.client else "") not in ("127.0.0.1", "::1", "localhost"):
         raise HTTPException(403, "이 컴퓨터에서만 요청할 수 있습니다")
     body = await request.json()
     from pathlib import Path
     from src.revit import sync
-    p = Path(body.get("path") or "")
-    if p.suffix.lower() != ".json" or not p.is_file():
-        raise HTTPException(400, "교환 파일(.json) 경로가 아님")
     try:
-        entry = await asyncio.to_thread(sync.ingest, p)
+        if body.get("schema") == sync.SCHEMA:                  # Revit '내보내기'가 교환 파일 내용을 바로 보냄 (파일 없이)
+            entry = await asyncio.to_thread(sync.ingest_doc, body, "Revit에서 바로", None, live.engine.static)
+        else:                                                  # 예전 방식: 내보낸 파일 경로
+            p = Path(body.get("path") or "")
+            if p.suffix.lower() != ".json" or not p.is_file():
+                raise HTTPException(400, "교환 파일(.json) 경로나 내용이 아님")
+            entry = await asyncio.to_thread(sync.ingest, p)
     except (ValueError, KeyError) as e:
         raise HTTPException(400, str(e))
     scen.reload_if_changed()
     return {"ok": True, "nodes": len(entry.get("nodes") or [])}
+
+
+@app.post("/api/revit/model")
+async def revit_model_upload(request: Request):
+    """Revit '내보내기': 건물 1동의 최종 모델(형상 + 요소 정보) → data/revit_models/<gid>.json (웹 뷰어용). localhost 전용."""
+    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(403, "이 컴퓨터에서만 요청할 수 있습니다")
+    from src.revit import model_store
+    body = await request.body()
+    if len(body) > model_store.MAX_BYTES:
+        raise HTTPException(413, "모델이 너무 큼")
+    try:
+        return await asyncio.to_thread(model_store.save, json.loads(body))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/revit/exchange")
+def revit_exchange(request: Request, key: str):
+    """Revit '가져오기 (지번)': 건물 1동의 교환 파일 내용 (src.revit.sync export와 같음, 파일 없이 바로). localhost 전용.
+    웹에서 입력·수정한 개구부와 Revit에서 반영한 공간망이 그대로 들어간다."""
+    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(403, "이 컴퓨터에서만 요청할 수 있습니다")
+    from src.revit import sync
+    try:
+        return sync.build_doc(key, live.engine, live.p)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/revit/barrier-plan")
+async def revit_barrier_plan(request: Request):
+    """Revit 「차수판 설계」: 건물 1동의 유입구별 차수판 계획 (1차: 설계 수위 + 여유고보다 높게) + 설치 전·후 검증. localhost 전용.
+    설계 강우 = 2022-08-08 재생. 요청 {"web_id": gid, 선택: freeboard_m·step_m·max_egress_m·max_window_m}."""
+    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(403, "이 컴퓨터에서만 요청할 수 있습니다")
+    body = await request.json()
+    from src.engine import barrier_plan as bp
+    gid = str(body.get("web_id") or "")
+    eng = replay_rt.engine
+    st = eng.static
+    hit = st.index[st["gid"].astype(str) == gid] if "gid" in st.columns else []
+    if not len(hit):
+        raise HTTPException(404, "건물 목록에 없는 건물입니다")
+    bid = int(hit[0])
+    await asyncio.to_thread(eng.reload_spaces_if_changed)          # 방금 Revit에서 내보낸 창·문을 바로 반영
+    scen.reload_if_changed()
+    cfg = bp.DEFAULTS | (live.p["scenario"].get("barrier") or {}) | \
+        {k: float(body[k]) for k in bp.DEFAULTS if body.get(k) is not None}
+    peak = await asyncio.to_thread(bp.design_peak, eng, replay_rt.snaps, bid)
+    if peak is None:
+        raise HTTPException(409, "엔진 1 SWMM 수심이 꺼져 있어 설계 수위를 구할 수 없습니다")
+    building = scen.buildings.get(gid)
+    ops, src = bp.surface_openings((eng.model.spaces.get(bid) or {}).get("nodes"), subscriptions.openings_for(bid), building)
+    p = bp.plan(peak["peak_m"], ops, building, cfg)
+    v = await asyncio.to_thread(bp.verify, p, building, peak["series"], live.p["scenario"])
+    p["design"] |= {"storm": "2022-08-08 재생", "peak_at": peak["at"], "origin": peak["origin"], "openings_source": src,
+                    "scenario_b": bool(building and building.has_b)}
+    return p | {"web_id": gid, "bid": bid, "verify": v, "summary": bp.summary_lines(p, v)}
+
+
+@app.get("/api/revit/models")
+def revit_models(response: Response):
+    """Revit 모델이 올라온 건물 목록 (형상 없이 요약). 뷰어가 새 모델을 알아채도록 캐시하지 않는다."""
+    from src.revit import model_store
+    response.headers["Cache-Control"] = "no-store"
+    return model_store.listing()
+
+
+@app.get("/api/revit/model/{gid}")
+def revit_model(gid: str, response: Response):
+    """건물 1동의 Revit 모델 (웹 뷰어가 읽음, 내보낼 때마다 통째로 바뀜 — 캐시하지 않음). 없으면 404."""
+    from src.revit import model_store
+    response.headers["Cache-Control"] = "no-store"
+    m = model_store.load(gid)
+    if m is None:
+        raise HTTPException(404, "이 건물의 Revit 모델이 아직 없습니다")
+    return m
 
 
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")

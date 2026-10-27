@@ -32,16 +32,27 @@ public sealed class ExchangeDoc
         ReadCommentHandling = JsonCommentHandling.Skip,
     };
 
-    public static ExchangeDoc Load(string path)
+    public static ExchangeDoc Load(string path) => Parse(File.ReadAllText(path));
+
+    public static ExchangeDoc Parse(string json)
     {
-        var doc = JsonSerializer.Deserialize<ExchangeDoc>(File.ReadAllText(path), Opt)
+        var doc = JsonSerializer.Deserialize<ExchangeDoc>(json, Opt)
                   ?? throw new InvalidDataException("빈 파일");
         if (doc.Schema != SchemaName) throw new InvalidDataException($"형식이 다름: {doc.Schema} (기대 {SchemaName})");
         if (string.IsNullOrWhiteSpace(doc.WebId)) throw new InvalidDataException("web_id 없음");
         return doc;
     }
 
-    public void Save(string path) => File.WriteAllText(path, JsonSerializer.Serialize(this, Opt));
+    public void Save(string path) => File.WriteAllText(path, ToJson());
+
+    public string ToJson() => JsonSerializer.Serialize(this, Opt);
+
+    /// <summary>형상 없는 공간망 노드를 벽 매개변수에 보관할 한 줄 JSON.</summary>
+    public static string NodesToJson(List<Node> nodes) =>
+        JsonSerializer.Serialize(nodes, new JsonSerializerOptions(Opt) { WriteIndented = false });
+
+    public static List<Node> NodesFromJson(string? json) =>
+        string.IsNullOrWhiteSpace(json) ? new() : JsonSerializer.Deserialize<List<Node>>(json, Opt) ?? new();
 }
 
 public sealed class Origin

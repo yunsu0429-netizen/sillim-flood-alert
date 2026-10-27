@@ -28,22 +28,30 @@ def engine_with(tmp_path, spaces):
     return eng, path, bid
 
 
-def with_sill(spaces, door, window, assumed=()):
+def entries(spaces):
+    """지표면 입구(창·출입구) 노드 — Revit 내보내기마다 id가 바뀌므로(door, window1…) 종류로 찾는다."""
+    return [n for n in spaces["buildings"][GID]["nodes"] if n.get("entry") == "surface"]
+
+
+def with_sill(spaces, low, other, assumed=()):
+    """첫 입구의 문턱을 low, 나머지 입구를 other로 둔다."""
     s = copy.deepcopy(spaces)
-    for n in s["buildings"][GID]["nodes"]:
-        if n["id"] == "door":
-            n["sill_m"], n["assumed"] = door, list(assumed)
-        if n["id"] == "window":
-            n["sill_m"], n["assumed"] = window, list(assumed)
+    for i, n in enumerate(entries(s)):
+        n["sill_m"], n["assumed"] = (low if i == 0 else other), list(assumed)
     return s
 
 
+def test_fixture_has_entries(base_spaces):
+    assert len(entries(base_spaces)) >= 2                     # 낮은 입구 하나 + 나머지가 있어야 아래 시험이 뜻이 있음
+
+
 def test_revit_sill_drives_grading_threshold(tmp_path, base_spaces):
-    eng, _, bid = engine_with(tmp_path, with_sill(base_spaces, 0.30, 0.45))
+    spaces = with_sill(base_spaces, 0.30, 0.45)
+    eng, _, bid = engine_with(tmp_path, spaces)
     m = eng.model
     assert m.sill[bid] == pytest.approx(0.30)                  # 입구 중 가장 낮은 문턱 → '물이 문턱을 넘음' 판정에 쓰임
     assert m.op_quality[bid] == "spaces"
-    assert m.op_width[bid] == pytest.approx(1.2)
+    assert m.op_width[bid] == pytest.approx(entries(spaces)[0]["width_m"])   # 폭도 가장 낮은 입구의 값
 
 
 def test_assumed_sill_is_marked(tmp_path, base_spaces):

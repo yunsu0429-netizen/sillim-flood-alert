@@ -17,7 +17,7 @@ public class AnalyzeCommand : IExternalCommand
 {
     public const string Server = "http://localhost:5173";
     public const string MarkerTag = "SFMarker";            // Comments 꼬리표: AI 판정이 놓은 FL_연결 표시 객체
-    const string MarkerFamily = "SF_FL_연결";
+    internal const string MarkerFamily = "SF_FL_연결";
 
     public Result Execute(ExternalCommandData data, ref string message, ElementSet elements)
     {
@@ -213,6 +213,7 @@ public static class FactExtractor
         foreach (var d in Of(BuiltInCategory.OST_Doors).OfType<FamilyInstance>())
         {
             if (d.Location is not LocationPoint lp) continue;
+            if (SharedParams.Comments(d) == SharedParams.TagValue) continue;   // 가져온 출입구 문 = 웹 자료 표지 (지하 구조는 실제·자동 생성 모델에서 읽음)
             var b = d.get_BoundingBox(null)!;
             var wp = d.Symbol.get_Parameter(BuiltInParameter.DOOR_WIDTH) ?? d.Symbol.get_Parameter(BuiltInParameter.FAMILY_WIDTH_PARAM);
             int side = GenerateCommand.SwingSide(d, view, out bool measured);
@@ -301,6 +302,7 @@ public static class ScenarioFromParams
                 o["plan_area_m2"] = A(e, "FL_계단투영면적_m2") ?? 0; o["area_rain_exposed_m2"] = A(e, "FL_강우노출면적_m2") ?? 0;
             }
             if (T(e, "FL_유입구문유무") is string door) o["inlet_door"] = door;
+            if (g.Max(x => L(x, "FL_차수판높이_m") ?? 0) is > 0 and var bar) o["barrier_m"] = bar;     // 「차수판 설계」가 놓은 차수판
             links.Add(o);
         }
         var doors = new JsonArray();

@@ -3,16 +3,134 @@
   "buildings": {
     "1983193398804417340300000000": {
       "jibun": "419-1",
-      "source": "시범 입력: 개구부는 data/manual/openings.csv(study1 카카오 스트리트뷰 추정), 실내 치수는 가정 — 현장 실측 아님",
+      "source": "Revit 내보내기 2026-10-27T22:54:40 (Revit에서 바로)",
       "nodes": [
-        {"id": "door", "kind": "출입구(보도 → 계단)", "entry": "surface", "sill_m": 0.0, "width_m": 1.2, "next": "stair",
-         "assumed": []},
-        {"id": "stair", "kind": "계단실", "storage": true, "area_m2": 3.0, "floor_m": -1.2, "height_m": 0.05, "next": "unit",
-         "assumed": ["area_m2", "floor_m", "height_m"]},
-        {"id": "window", "kind": "창문", "entry": "surface", "sill_m": 0.14, "width_m": 2.3, "next": "unit",
-         "assumed": []},
-        {"id": "unit", "kind": "반지하 세대", "storage": true, "occupied": true, "area_m2": 118.0, "floor_m": -1.2,
-         "height_m": 2.4, "assumed": ["area_m2", "floor_m", "height_m"]}
+        {
+          "id": "stair",
+          "kind": "계단실",
+          "storage": true,
+          "next": "unit",
+          "area_m2": 3,
+          "floor_m": -1.2,
+          "height_m": 0.05,
+          "assumed": [
+            "area_m2",
+            "floor_m",
+            "height_m",
+            "position"
+          ],
+          "position": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "unit",
+          "kind": "반지하 세대",
+          "storage": true,
+          "area_m2": 118,
+          "floor_m": -1.2,
+          "height_m": 2.4,
+          "occupied": true,
+          "assumed": [
+            "area_m2",
+            "floor_m",
+            "height_m",
+            "position"
+          ],
+          "position": {
+            "x": 1.5,
+            "y": 0
+          }
+        },
+        {
+          "id": "window1",
+          "kind": "창문",
+          "next": "unit",
+          "entry": "surface",
+          "sill_m": 0.3,
+          "width_m": 1.2,
+          "barrier_m": 0.8,
+          "assumed": [],
+          "position": {
+            "x": 4.675,
+            "y": 4.904
+          }
+        },
+        {
+          "id": "window2",
+          "kind": "창문",
+          "next": "unit",
+          "entry": "surface",
+          "sill_m": 0.3,
+          "width_m": 1.2,
+          "barrier_m": 0.8,
+          "assumed": [],
+          "position": {
+            "x": -4.339,
+            "y": -5.296
+          }
+        },
+        {
+          "id": "window3",
+          "kind": "창문",
+          "next": "unit",
+          "entry": "surface",
+          "sill_m": 0.1,
+          "width_m": 1.2,
+          "barrier_m": 1,
+          "assumed": [],
+          "position": {
+            "x": 5.311,
+            "y": -2.183
+          }
+        }
+      ],
+      "revit_footprint_local_m": [
+        [
+          0.099,
+          8.833
+        ],
+        [
+          8.56,
+          1.568
+        ],
+        [
+          -0.303,
+          -8.664
+        ],
+        [
+          -7.26,
+          -2.858
+        ],
+        [
+          -6.77,
+          -2.269
+        ],
+        [
+          -8.404,
+          -0.726
+        ],
+        [
+          -5.09,
+          2.955
+        ],
+        [
+          -4.185,
+          2.337
+        ],
+        [
+          -2.394,
+          4.404
+        ],
+        [
+          -3.086,
+          4.874
+        ],
+        [
+          0.099,
+          8.833
+        ]
       ]
     }
   }

@@ -125,12 +125,31 @@ const redraw = () => {
   recolor2d();
 };
 
+// 고른 건물로 확대: 건물 크기에 맞춰 가깝게(줌 18.3~19.5), 왼쪽 요약 패널·오른쪽 상세 패널(휴대폰은 아래 시트)에
+// 가리지 않는 남은 화면의 가운데에 오도록 중심을 옮긴다.
 function flyTo(b) {
   const xs = b.p.map(p => p[0]), ys = b.p.map(p => p[1]);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
   const v = deckgl.getViewports()[0];   // 링크로 바로 열면 첫 그리기 전이라 아직 없을 수 있음
+  const W = innerWidth, H = innerHeight, phone = matchMedia('(max-width: 760px)').matches;
+  const pad = phone ? {left: 0, right: 0, top: 90, bottom: Math.round(H * 0.5)}
+    : {left: ($('left').getBoundingClientRect().right || 0) + 12, top: 60, bottom: 70,
+       right: 24};
+  const span = Math.max((Math.max(...xs) - Math.min(...xs)) * 88000, (Math.max(...ys) - Math.min(...ys)) * 111000, 8);   // m (위도 37.5°)
+  const room = Math.max(160, Math.min(W - pad.left - pad.right, H - pad.top - pad.bottom));   // 남은 화면 (px)
+  const cosLat = Math.cos(cy * Math.PI / 180);
+  // 건물이 남은 화면의 약 45%를 차지하는 줌 (줌 z에서 화면 1px = 156543·cosφ / 2^z m).
+  // 18.2 넘게는 안 됨: 지형 고도(신림동 ≈ 90m)를 올린 장면이라 카메라가 지형에 닿아 화면이 비어 버림 (18.5부터, 2026-10-26 확인)
+  const zoom = Math.max(17.6, Math.min(18.2, Math.log2(156543.03 * cosLat * room * 0.45 / span)));
+  const mpp = 156543.03 * cosLat / 2 ** zoom;
+  // 남은 화면의 가운데(화면 중심에서 오른쪽 dx, 아래 dy px)에 건물이 오도록 카메라 중심을 반대로 옮긴다. 기울기 60°라 세로 거리는 약 1.8배
+  const dx = (pad.left - pad.right) / 2, dy = (pad.top - pad.bottom) / 2;
+  const th = (v ? v.bearing : last3d.bearing) * Math.PI / 180;               // 화면 오른쪽 = (cosθ, −sinθ), 위 = (sinθ, cosθ) (동, 북)
+  const east = -dx * mpp * Math.cos(th) + dy * mpp * 1.8 * Math.sin(th);
+  const north = dx * mpp * Math.sin(th) + dy * mpp * 1.8 * Math.cos(th);
   deckgl.setProps({initialViewState: {
-    bearing: v ? v.bearing : last3d.bearing, maxPitch: 80, longitude: (Math.min(...xs) + Math.max(...xs)) / 2, latitude: (Math.min(...ys) + Math.max(...ys)) / 2,
-    zoom: 17.5, pitch: 60, transitionDuration: 1200, transitionInterpolator: new FlyToInterpolator(),
+    bearing: v ? v.bearing : last3d.bearing, maxPitch: 80, longitude: cx + east / 88000, latitude: cy + north / 111000,
+    zoom, pitch: 60, transitionDuration: 1200, transitionInterpolator: new FlyToInterpolator(),
   }});
 }
 
@@ -306,7 +325,8 @@ async function loadDetail(bid) {
     `<li>${a.t.slice(11, 16)} ${a.kind === 'pre' ? `사전경보: ${a.minutes}분 뒤(${a.eta.slice(11, 16)}) ${GRADE_KO[a.level]} 예상${a.t_flood ? ' · 개구부 유입' : ''}` : `현재 경보: ${GRADE_KO[a.level]}`}</li>`).join('') : '<li class="muted">이 시각까지 알림 없음</li>'}</ul></div>` : '';
   const ops = d.openings.length ? d.openings.map(o =>
     `<li>${o.kind === 'door' ? '출입구' : '창문'}: 바깥 지면 위 <b>${(o.sill_above_ground_m * 100).toFixed(0)}cm</b>부터 유입 가능` +
-    `${o.barrier_m ? ` (차수판 ${o.barrier_m}m)` : ''} <span class="muted small">${o.source || ''}</span></li>`).join('')
+    `${o.barrier_m ? ` (차수판 ${o.barrier_m}m)` : ''} <span class="muted small">${o.source || ''}</span>` +
+    (cfg.static ? '' : ` <button type="button" class="op-del" data-oid="${o.id}" aria-label="이 개구부 삭제">삭제</button>`) + `</li>`).join('')
     : '<li class="muted">등록된 개구부 없음 — 거리뷰를 보고 입력할 수 있습니다.</li>';
   // 맨 위: 주민이 바로 알아야 할 것 (지금 등급 · 몇 분 뒤 · 할 일). 근거·수치는 아래 접기 영역
   const VERDICT = [
@@ -334,6 +354,7 @@ async function loadDetail(bid) {
     ${d.road && d.road.road ? `<div class="muted small d-road">도로명 ${d.road.road}${d.road.building ? ` · ${d.road.building}` : ''}</div>` : ''}
     ${verdict}
     ${actions}
+    <div id="barrierCmp"></div>
     ${d.is_banjiha ? `<details class="d-sec"><summary>판정 근거 (수심·하수관·점수)</summary><div class="d-body">
       <div class="muted small">${d.index_label}</div>
       <dl>
@@ -362,11 +383,16 @@ async function loadDetail(bid) {
       <form id="subForm"><input id="subEmail" type="email" placeholder="이메일 주소" required><button>알림 등록</button></form>
       <div id="subMsg" class="small"></div>
       <div class="muted small">현재 이 건물 알림 구독 ${d.subscribers}명</div></div>` : ''}`;
-  $('right').classList.remove('hidden');
-  $('right').scrollTop = 0;
+  openPage(d);
   sheet(false);                                        // 휴대폰: 건물 상세가 위로 올라오면 요약 시트는 접는다
   if ($('btnGoSub')) $('btnGoSub').onclick = () => { $('subBox').scrollIntoView({behavior: 'smooth', block: 'center'}); $('subEmail').focus(); };  $('btnSv').onclick = () => openStreetView(d);
   if ($('btnScenOne')) $('btnScenOne').onclick = () => openScenario(bid);
+  if (d.is_banjiha && !cfg.static) barrierCompare(bid).then(c => {   // 차수판이 설치된 건물만 비교 상자를 붙인다
+    if (c.off && selected && selected.id === bid && $('barrierCmp')) $('barrierCmp').innerHTML = barrierCmpBox(c);
+  }).catch(e => console.warn(e));
+  for (const b of document.querySelectorAll('#detail .op-del')) b.onclick = async () => {
+    if (await deleteOpening(d.bid, Number(b.dataset.oid))) loadDetail(d.bid);
+  };
   const f = $('subForm');
   if (f) f.onsubmit = async e => {
     e.preventDefault();
@@ -377,6 +403,57 @@ async function loadDetail(bid) {
       msg.style.color = '#17602f'; msg.textContent = r.message;
     } catch (err) { msg.style.color = '#b42318'; msg.textContent = err.message; }
   };
+}
+
+// ---------- 건물 화면 (지도에서 건물을 고르면 지도 대신 그 건물의 3D와 정보만) ----------
+// 3D: Revit '내보내기'로 올라온 모델이 있으면 그것, 없으면 건물 정보(외곽선·높이·층수)로 만든 외형.
+// 화면이 열려 있는 동안 새 Revit 모델이 올라오면 뷰어가 알아서 바꿔 그린다. '지도로'·Esc = 지도로 돌아감.
+let pageGid = null;
+
+function openPage(d) {
+  const key = d.gid || `bid${d.bid}`;
+  if (pageGid === key && RevitViewer.isOpen()) { RevitViewer.refreshScenario(); return; }   // 주기적 새로고침·재생 시점 이동: 정보와 3D 물 흐름만 다시
+  pageGid = key;
+  $('bldInfo').scrollTop = 0;
+  RevitViewer.open({
+    gid: d.gid, title: d.address, onClose: closePage,
+    fetchModel: async gid => {
+      if (!cfg.static && gid) { try { return await api(`/api/revit/model/${gid}`); } catch { /* 없음 → 외형 */ } }
+      return massModel(d);
+    },
+    fetchStamp: cfg.static || !d.gid ? null : async () => (await api('/api/revit/models')).find(x => x.web_id === d.gid)?.received_at,
+    fetchWebOpenings: cfg.static ? null : () => api(`/api/building/${d.bid}/openings`),   // 거리뷰에서 입력한 개구부 (저장하면 바로)
+    fetchScenario: async () => {                                  // 시나리오 분석(모델 그대로) — 3D 물 차오름·세대 문 막힘에 씀
+      if (cfg.static) return null;
+      const r = (await barrierCompare(d.bid)).on;
+      return r.scenario_b && r.scenario_b.record ? r : null;
+    },
+  });
+}
+
+function closePage() {
+  pageGid = null;
+  selected = null;
+  selectedGid = null;
+  redraw();
+  history.replaceState(null, '', `?mode=${mode}`);
+}
+
+// Revit 모델이 없는 건물: 외곽선을 건물 높이만큼 세우고, 지하층은 층당 2.7m로 가정해 아래로 (건물 기준 m, 다른 모델과 같은 좌표)
+function massModel(d) {
+  const p = buildings[d.bid].p;
+  const ring = p.length > 3 && p[0][0] === p[p.length - 1][0] && p[0][1] === p[p.length - 1][1] ? p.slice(0, -1) : p;
+  const lon0 = ring.reduce((a, q) => a + q[0], 0) / ring.length, lat0 = ring.reduce((a, q) => a + q[1], 0) / ring.length;
+  const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110950;
+  const poly = ring.map(([x, y]) => [+((x - lon0) * kx).toFixed(3), +((y - lat0) * ky).toFixed(3)]);
+  const h = d.height_m || Math.max(1, d.floors_up || 1) * 3, fd = d.floors_down || 0;
+  const els = [{id: '지상', kind: 'mass', type: '건물 외형', source: '건물 정보', z: [0, h], poly,
+    props: {'용도': d.use || '-', '구조': d.structure || '-', '지상 층수': d.floors_up ?? '-', '높이 (m)': h, '사용승인': d.approved || '-'}}];
+  if (fd > 0) els.push({id: '지하', kind: 'massb', type: '지하층 (가정)', source: '건물 정보', z: [-2.7 * fd, 0], poly,
+    props: {'지하 층수': fd, '깊이': '층당 2.7m로 가정'}});
+  return {elements: els, outline: poly, counts: {}, received_at: null,
+    mass: `Revit 모델 없음 — 건물 정보로 만든 외형 (높이 ${h.toFixed(1)}m · 지상 ${d.floors_up ?? '-'}층 · 지하 ${fd}층). ` +
+      'Revit에서 [가져오기] → 모델링 → [내보내기]하면 실제 모델로 바뀝니다'};
 }
 
 // ---------- 2D 네이버 지도 ----------
@@ -573,6 +650,15 @@ async function openStreetView(d) {
   };
 }
 
+// 웹에서 입력한 개구부 삭제 (입력과 같은 관리자 권한). 지우면 판정을 바로 다시 계산하고, 열린 Revit 뷰어도 5초 안에 반영
+async function deleteOpening(bid, oid) {
+  if (!confirm('이 개구부 입력을 지울까요? 판정에서도 빠집니다.')) return false;
+  try {
+    await api(`/api/building/${bid}/openings/${oid}`, {method: 'DELETE', headers: adminToken ? {'X-Admin-Token': adminToken} : {}});
+    return true;
+  } catch (err) { alert('삭제하지 못했습니다: ' + err.message); return false; }
+}
+
 function seekTo(hhmm) {
   const i = cfg.replay_times.indexOf(hhmm);
   if (i >= 0) { player.step = i; refresh(); }
@@ -633,12 +719,49 @@ function scenB(b, o) {
 const scenMsgs = b => (b ? [...(b.errors || []).map(e => `<li class="scen-err">오류: ${e}</li>`),
   ...(b.warnings || []).map(w => `<li class="scen-warn">경고: ${w}</li>`)].join('') : '');
 
+// 차수판 비교: 차수판이 설치된 건물(Revit 모델 그대로 = as_is에 차수판이 하나라도 있음)은 '차수판 없음'도 계산해 나란히 보여 준다
+const barrierList = r => Object.entries({...(r.barriers?.openings || {}), ...(r.barriers?.links || {})}).filter(([, h]) => h > 0);
+const cmpCache = new Map();                            // 주기적 새로고침마다 다시 계산하지 않도록 1분 보관
+async function barrierCompare(bid) {
+  const url = q(`/api/scenario/${bid}`);
+  const hit = cmpCache.get(url);
+  if (hit && Date.now() - hit.at < 60000) return hit.v;
+  const on = await api(url);
+  const v = {on, off: barrierList(on).length ? await api(q(`/api/scenario/${bid}?barrier=none`)) : null};
+  cmpCache.set(url, {at: Date.now(), v});
+  return v;
+}
+
+function barrierCmpBox({on, off}) {
+  const o = on.origin_time;
+  const A = r => (r.scenario_a ? r.scenario_a.flooded ? `<span class="scen-hit">${tmin(r.scenario_a.t_A_flood_min, o)}</span>` : '넘지 않음' : '-');
+  const B = (r, k, none) => (!r.scenario_b || !r.scenario_b.nodes ? '-' : r.scenario_b[k] == null ? none
+    : `<span class="scen-hit">${tmin(r.scenario_b[k], o)}</span>`);
+  const deep = r => { const n = r.scenario_b?.nodes; return n && n.length ? cm(Math.max(...n.map(x => x.max_depth_m || 0))) : '-'; };
+  const tb = r => r.scenario_b?.t_block_min, ta = r => (r.scenario_a?.flooded ? r.scenario_a.t_A_flood_min : null);
+  const msg = tb(off) != null && tb(on) == null ? `차수판 덕분에 세대 문이 막히지 않습니다 (없으면 ${clockAt(o, tb(off))} 막힘).`
+    : tb(off) != null && tb(on) != null && Math.round(tb(on) - tb(off)) > 0 ? `차수판이 세대 문 막힘을 약 ${Math.round(tb(on) - tb(off))}분 늦춥니다.`
+    : tb(off) != null && tb(on) != null ? '차수판이 있어도 세대 문 막힘 시각은 같습니다 (물이 들어오는 길에 차수판이 없음).'
+    : ta(off) != null && ta(on) == null ? `차수판 덕분에 창·문으로 물이 넘지 않습니다 (없으면 ${clockAt(o, ta(off))} 유입).`
+    : ta(off) == null && tb(off) == null ? '이 시각 기준으로는 차수판이 없어도 물이 들어오지 않습니다.'
+    : '이 시각 기준으로는 차수판이 있어도 결과가 같습니다.';
+  return `<div class="box bcmp"><b>차수판 있을 때 · 없을 때</b>
+    <div class="small" style="margin:4px 0"><b>${msg}</b></div>
+    <div class="muted small">설치된 차수판: ${barrierList(on).map(([id, h]) => `${id} ${cm(h)}`).join(' · ')}</div>
+    <table><tr><th></th><th>차수판 있음</th><th>차수판 없음</th></tr>
+      <tr><td>창·문으로 물이 넘음</td><td>${A(on)}</td><td>${A(off)}</td></tr>
+      <tr><td>지하 유입</td><td>${B(on, 't_inflow_min', '없음')}</td><td>${B(off, 't_inflow_min', '없음')}</td></tr>
+      <tr><td>세대 문 막힘</td><td>${B(on, 't_block_min', '막히지 않음')}</td><td>${B(off, 't_block_min', '막히지 않음')}</td></tr>
+      <tr><td>실내 최대 수심</td><td>${deep(on)}</td><td>${deep(off)}</td></tr></table>
+    <div class="muted small">판정 시각 ${o.replace('T', ' ')} 기준 · 시나리오 분석(엔진 2) 결과</div></div>`;
+}
+
 async function openScenario(bid = null) {
   $('scenPanel').classList.remove('hidden');
   sheet(false);
   $('scenBody').innerHTML = '<div class="muted small">계산 중… (건물마다 수 초)</div>';
   try {
-    if (bid != null) return renderScenBuilding(await api(q(`/api/scenario/${bid}`)));
+    if (bid != null) { const c = await barrierCompare(bid); return renderScenBuilding(c.on, c.off); }
     renderScenSummary(await api(q('/api/scenario')));
   } catch (e) { $('scenBody').innerHTML = `<div class="scen-err small">${e.message}</div>`; }
 }
@@ -690,7 +813,7 @@ function interpAt(xs, ys, t) {
   return ys[ys.length - 1];
 }
 
-function renderScenBuilding(r) {
+function renderScenBuilding(r, off = null) {
   const o = r.origin_time, a = r.scenario_a, b = r.scenario_b;
   const opRows = a ? a.openings.map(x => `<tr><td>${x.id}</td><td>${cm(x.sill_elev_m)}</td><td>${x.barrier_installed ? cm(x.barrier_height_m) : '없음'}</td>
     <td>${cm(x.barrier_top_elev_m)}</td><td>${tmin(x.t_A_flood_min, o)}</td></tr>`).join('') : '';
@@ -703,6 +826,7 @@ function renderScenBuilding(r) {
     <div><b style="font-size:15px">신림동 ${r.jibun || ''}</b>${r.is_test ? '<span class="tag-test">테스트</span>' : ''}</div>
     <div class="muted small">판정 시각 ${o.replace('T', ' ')}${r.source ? ` · ${r.source}` : ''}</div>
     ${r.note ? `<div class="small muted" style="margin-top:4px">${r.note}</div>` : ''}
+    ${off ? barrierCmpBox({on: r, off}) : ''}
     ${a ? `<div class="box"><b>시나리오 A — 개구부·차수판</b> <span class="muted small">${a.opening_source}</span>
       <div class="small">${scenA(a, o)}</div>
       <table><tr><th>개구부</th><th>하단</th><th>차수판</th><th>윗변</th><th>넘는 시각</th></tr>${opRows}</table></div>` : ''}
@@ -754,7 +878,7 @@ function bindUiExtras() {
     if (e.key !== 'Escape') return;
     if (!$('svModal').classList.contains('hidden')) $('svModal').classList.add('hidden');
     else if (!$('scenPanel').classList.contains('hidden')) $('scenPanel').classList.add('hidden');
-    else if (!$('right').classList.contains('hidden')) $('closeRight').click();
+    else if (window.RevitViewer?.isOpen()) RevitViewer.close();
     else if (!$('helpBox').classList.contains('hidden')) $('btnHelp').click();
   });
   for (const id of ['topList', 'searchResults']) {        // 목록 항목을 키보드(Enter)로도 고를 수 있게
@@ -779,7 +903,6 @@ function bindUi() {
   };
   $('btnReset').onclick = () => { player.step = 0; player.playing = false; refresh(); };
   $('speed').onchange = e => { player.speed = Number(e.target.value); };
-  $('closeRight').onclick = () => { $('right').classList.add('hidden'); selected = null; redraw(); };
   $('svClose').onclick = () => $('svModal').classList.add('hidden');
   $('topList').onclick = e => { const li = e.target.closest('li'); if (li) select(Number(li.dataset.bid)); };
   $('searchForm').onsubmit = async e => {

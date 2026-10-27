@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#1f5fd1">
 <title>신림동 반지하 침수 위험 3D</title>
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=18">
 <script src="https://unpkg.com/deck.gl@9.1.14/dist.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 </head>
@@ -94,10 +94,6 @@
   </div>
 </aside>
 
-<aside id="right" class="panel sheet-over hidden" aria-label="건물 상세" tabindex="-1">
-  <button id="closeRight" class="close" type="button" aria-label="건물 상세 닫기">×</button>
-  <div id="detail"></div>
-</aside>
 
 <aside id="scenPanel" class="panel sheet-over hidden" aria-label="시나리오 분석" tabindex="-1">
   <button id="closeScen" class="close" type="button" aria-label="시나리오 분석 닫기">×</button>
@@ -145,6 +141,32 @@
   </div>
 </div>
 
-<script src="app.js?v=14"></script>
+<!-- 건물 화면: 지도에서 건물을 고르면 지도 대신 이 화면 (건물 3D + 정보만). '지도로'로 돌아감 -->
+<div id="rvModal" class="bld-page hidden" role="dialog" aria-modal="true" aria-labelledby="rvTitle">
+  <header class="bld-head">
+    <button id="rvClose" type="button" class="bld-back">← 지도로</button>
+    <div class="bld-title">
+      <h2 id="rvTitle">건물</h2>
+      <div id="rvMeta" class="muted small"></div>
+    </div>
+  </header>
+  <div class="bld-main">
+    <aside id="bldInfo" class="bld-info" aria-label="건물 정보" tabindex="-1"><div id="detail"></div></aside>
+    <section class="rv-view" aria-label="건물 3D">
+      <div id="rvCanvas" class="rv-canvas" role="img" aria-label="건물 3D (끌어서 돌리기, 휠로 확대)"></div>
+      <button id="rvHome" type="button" class="rv-home">시점 처음으로</button>
+      <div id="rvClock" class="rv-clock hidden" aria-live="polite"></div>
+      <div class="rv-hint muted small">끌기 = 돌리기 · 오른쪽 끌기 = 옮기기 · 휠 = 확대</div>
+    </section>
+    <aside class="rv-side">
+      <div id="rvWater" class="box rv-water"></div>
+      <div id="rvLegend" class="rv-legend" aria-label="요소 종류 (눌러서 켜고 끄기)"></div>
+      <div id="rvScen" class="rv-scen"></div>
+    </aside>
+  </div>
+</div>
+
+<script src="revit-viewer.js?v=9"></script>
+<script src="app.js?v=24"></script>
 </body>
 </html>
