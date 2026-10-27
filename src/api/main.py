@@ -4,6 +4,7 @@ import json
 import csv
 import logging
 import math
+from functools import lru_cache
 import secrets
 import threading
 import time
@@ -266,6 +267,41 @@ def building(bid: int, mode: str = "live", step: int = 0):
     return _finite(_building(bid, mode, step))
 
 
+@lru_cache(maxsize=1)
+def _dem_res() -> str:
+    """정적 자료를 만들 때 쓴 지형 격자 해상도 (예: '28m')."""
+    try:
+        import rasterio
+        with rasterio.open(PROCESSED / "dem_sillim.tif") as src:
+            return f"{src.res[0]:.0f}m"
+    except Exception:
+        return "90m"
+
+
+@lru_cache(maxsize=4096)
+def _context_cached(gid: str, pnu: str, wkb: bytes) -> dict:
+    from shapely import wkb as _wkb
+    from src.static_data import bld_register, drainage, flood_history
+    geom = _wkb.loads(wkb)
+    return {"flood_history": flood_history.history_at(geom), "pump": drainage.nearest_pump(geom),
+            "register": bld_register.summary(pnu, _register_cache())}
+
+
+@lru_cache(maxsize=1)
+def _register_cache() -> dict:
+    from src.static_data import bld_register
+    return bld_register.load_cache()
+
+
+def _context(r) -> dict:
+    """건물 주변·이력 자료: 과거 침수(침수흔적도), 가까운 빗물펌프장, 건축물대장 지하층 용도 (받아 둔 경우)."""
+    try:
+        return _context_cached(str(r.gid), str(r.pnu), r.geometry.wkb)
+    except Exception as e:
+        log.warning("건물 주변 자료 실패(%s): %s", r.gid, e)
+        return {}
+
+
 def _building(bid: int, mode: str, step: int):
     rt, s, _ = _view(mode, step)
     if not 0 <= bid < len(rt.engine.static):
@@ -279,8 +315,9 @@ def _building(bid: int, mode: str, step: int):
             "rel_elev_m": _num(r.rel_elev_m), "slope_pct": _num(r.slope_pct),
             "openings": subscriptions.openings_for(bid), "subscribers": subscriptions.subscriber_count(bid),
             "source": getattr(r, "src_label", None),
-            "gl_note": "지반고는 90m 해상도 DEM 보간값으로 실제와 수 m 차이가 날 수 있음",
-            "vulnerable": bool(rt.engine.vulnerable[bid])}
+            "gl_note": f"지반고는 {_dem_res()} 해상도 지형 보간값으로 실제와 수 m 차이가 날 수 있음",
+            "vulnerable": bool(rt.engine.vulnerable[bid]),
+            "context": _context(r)}
     if not r.is_banjiha:
         return base | {"grade": -1, "reasons": ["반지하 후보가 아님 (지하층 없음 또는 비주거)"]}
     d = rt.engine.detail(s, bid)

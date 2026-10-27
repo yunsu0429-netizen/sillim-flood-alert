@@ -18,6 +18,7 @@ from shapely.geometry import MultiPolygon
 
 from src.config import MANUAL, PROCESSED, load_params, settings
 from src.engine.rules import vulnerability
+from src.static_data import bld_register
 from src.static_data.buildings import load_sillim_buildings
 from src.static_data.dem import Dem
 
@@ -113,6 +114,16 @@ def main():
     if dup:
         log.warning("건물 고유 ID(gid) 중복 %d건 — 구독 재연결이 모호할 수 있음", dup)
 
+    # 건축물대장 층별개요(받아 둔 것만): 지하층이 모두 비주거(주차장·창고 등)면 반지하 후보에서 뺀다. 미확인은 그대로
+    reg = bld_register.load_cache()
+    gdf["reg_basement_res"] = [bld_register.basement_residential(reg[p]["floors"]) if p in reg else None
+                               for p in gdf["pnu"].astype(str)]
+    gdf["reg_basement_res"] = gdf["reg_basement_res"].astype("Int64")
+    drop = gdf["is_banjiha"] & (gdf["reg_basement_res"] == 0).fillna(False)
+    gdf.loc[drop, "is_banjiha"] = False
+    log.info("건축물대장 층별개요: 받은 지번 %d곳 → 반지하 후보 중 지하 주거 확인 %d동, 지하 비주거라 후보에서 뺌 %d동",
+             len(reg), int((gdf["is_banjiha"] & (gdf["reg_basement_res"] == 1).fillna(False)).sum()), int(drop.sum()))
+
     cent = gdf.geometry.representative_point()
     dem = Dem.build_clip(tuple(gdf.total_bounds), "EPSG:5186")
     to_dem = pyproj.Transformer.from_crs(5186, dem.crs, always_xy=True)
@@ -161,7 +172,7 @@ def main():
     PROCESSED.mkdir(parents=True, exist_ok=True)
     cols = ["bid", "gid", "src", "src_label", "pnu", "jibun", "use_name", "structure", "approved", "floors_up", "floors_down",
             "height_m", "below_m", "is_banjiha", "gl_m", "rel_elev_m", "slope_pct", "stream_dist_m",
-            "flood_count", "vuln", "geometry"]
+            "flood_count", "reg_basement_res", "vuln", "geometry"]
     gdf[cols].to_parquet(PROCESSED / "buildings_static.parquet")
 
     g4326 = gdf.to_crs(4326)
@@ -174,8 +185,10 @@ def main():
     meta = {"region": p["region"]["name"], "count": len(feats), "banjiha": int(gdf.is_banjiha.sum()),
             "built_at": datetime.now().isoformat(timespec="seconds"),
             "sources": {"buildings": bsource,
-                        "dem": (f"국토지리정보원 5m 지형 ({settings.dem_dir}, {dem.crs}, {dem.res:.0f} m)" if settings.dem_dir
-                                else f"국토지리정보원 공개 DEM 37612 ({dem.crs}, {dem.res:.0f} m)")},
+                        "dem": (f"지형 {settings.dem_dir} ({dem.crs}, {dem.res:.0f} m)" if settings.dem_dir
+                                else f"국토지리정보원 공개 DEM 37612 ({dem.crs}, {dem.res:.0f} m)"),
+                        "flood_history": "서울시 침수흔적도 2010~2025 (data/manual/flood_history.geojson)",
+                        "register": f"건축HUB 건축물대장 층별개요 {len(reg)}개 지번" if reg else "건축물대장 층별개요 미수집"},
             "bounds": [float(v) for v in g4326.total_bounds]}
     with open(PROCESSED / "buildings_3d.json", "w", encoding="utf-8") as f:
         json.dump({"meta": meta, "buildings": feats}, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)

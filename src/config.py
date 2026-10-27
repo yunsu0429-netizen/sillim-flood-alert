@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     gmail_app_password: str = ""
     seoul_open_api_key: str = ""
     kma_api_key: str = ""
+    data_go_kr_key: str = ""             # 공공데이터포털 인증키 (건축HUB 건축물대장). 비우면 kma_api_key(같은 포털 키)를 씀
     kma_apihub_key: str = ""             # 기상청 API허브 (칼리브레이션용 과거 AWS 강수)
 
 

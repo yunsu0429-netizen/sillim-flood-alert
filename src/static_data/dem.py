@@ -2,7 +2,7 @@
 
 지형 자료는 두 가지 중 하나를 쓴다.
 - 기본: 국토지리정보원 공개 DEM 37612 도엽 (EPSG:5179, 90m) — settings.dem_path
-- DEM_DIR 지정 시: 그 폴더의 5m급 자료
+- DEM_DIR 지정 시: 그 폴더의 자료 (5m급, 또는 Copernicus 30m 같은 경위도 래스터 → 건물 좌표계로 변환)
   - 래스터(.tif/.tiff/.img) 여러 도엽 → 이어 붙임
   - 수치지형도 등고선·표고점(.shp/.gpkg/.dxf) → 선형 보간(TIN)으로 격자 생성
 값은 쌍선형 보간으로 뽑고, 결과에 해상도를 함께 기록한다.
@@ -14,6 +14,7 @@ import numpy as np
 import rasterio
 from rasterio.merge import merge
 from rasterio.transform import from_origin
+from rasterio.enums import Resampling
 from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window, from_bounds
 from scipy.signal import fftconvolve
@@ -68,9 +69,13 @@ class Dem:
             crs = first.crs
             log.info("DEM 래스터 %d개, 첫 파일 %s: CRS=%s 해상도=%s nodata=%s", len(paths), paths[0].name,
                      crs, first.res, first.nodata)
+        geographic = crs is not None and crs.is_geographic
+        if geographic:   # 경위도 DEM(예: Copernicus 30m) → 반경·경사를 m로 계산하도록 건물 좌표계로 바꿔 읽음
+            crs = rasterio.crs.CRS.from_user_input(bounds_crs)
+            log.info("경위도 DEM → %s 로 변환해 읽음 (쌍선형)", crs)
         x0, y0, x1, y1 = Transformer.from_crs(bounds_crs, crs, always_xy=True).transform_bounds(*bounds)
         box = (x0 - margin_m, y0 - margin_m, x1 + margin_m, y1 + margin_m)
-        if len(paths) == 1:
+        if len(paths) == 1 and not geographic:
             with rasterio.open(paths[0]) as src:
                 win = from_bounds(*box, src.transform)
                 # 창이 DEM 경계를 넘으면 읽기는 잘리는데 transform은 음수 오프셋을 유지해 어긋나므로 교집합으로 제한
@@ -80,9 +85,9 @@ class Dem:
         try:
             for p in paths:
                 s = rasterio.open(p)
-                if s.crs != crs:  # 도엽마다 좌표계가 다르면 첫 파일 좌표계로 맞춤
+                if s.crs != crs:  # 도엽마다 좌표계가 다르면 첫 파일(경위도면 건물) 좌표계로 맞춤
                     log.warning("%s 좌표계 %s → %s 로 변환", p.name, s.crs, crs)
-                    s = WarpedVRT(s, crs=crs)
+                    s = WarpedVRT(s, crs=crs, resampling=Resampling.bilinear)
                 srcs.append(s)
             nodata = srcs[0].nodata if srcs[0].nodata is not None else -9999.0
             arr, transform = merge(srcs, bounds=box, nodata=nodata)

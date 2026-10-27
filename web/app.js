@@ -298,6 +298,22 @@ function indoorBox(d) {
     ${I.grade ? '' : '<div class="muted small">등급은 아직 기존 방식(개구부 초과)으로 정합니다 — 실내 수위는 참고 표시.</div>'}</div>`;
 }
 
+// 과거 침수 이력(서울시 침수흔적도) · 가까운 빗물펌프장 · 건축물대장 지하층 용도 (자료가 있는 것만)
+function contextBox(d) {
+  const c = d.context || {}, fh = c.flood_history || [], reg = c.register, pump = c.pump;
+  const regTxt = !reg ? '<span class="muted">아직 받지 않음 (건축HUB 층별개요)</span>'
+    : !reg.basement.length ? '대장에 지하층 기록 없음'
+    : `${reg.basement_residential === 1 ? '<b>지하 주거 있음</b>' : reg.basement_residential === 0 ? '지하층 모두 비주거' : ''} · ` +
+      reg.basement.map(f => `${f.dong ? f.dong + ' ' : ''}${f.name} ${f.use}${f.area_m2 ? ` ${Math.round(f.area_m2)}㎡` : ''}`).join(', ');
+  return `<dl>
+      <dt>과거 침수</dt><dd>${fh.length ? `<b>${fh.length}회</b> — ` + fh.map(h =>
+        `${h.date}${h.depth_m ? ` (${Math.round(h.depth_m * 100)}cm)` : ''}${h.kind !== '조사' ? ' <span class="muted small">신고</span>' : ''}`).join(', ')
+        : '<span class="muted">기록 없음</span>'} <span class="muted small">서울시 침수흔적도 2010~2025</span></dd>
+      <dt>빗물펌프장</dt><dd>${pump ? `${pump.name} (${pump.dist_m.toLocaleString()}m)` : '-'}</dd>
+      <dt>대장 지하층</dt><dd>${regTxt}</dd>
+    </dl>`;
+}
+
 async function select(bid, fly = true) {
   selected = buildings[bid];
   redraw();
@@ -341,7 +357,8 @@ async function loadDetail(bid) {
   const verdict = d.is_banjiha ? `
     <div class="verdict" style="border-color:${hex(gradeColor(g))}">
       <div class="v-top"><span class="grade" style="background:${hex(gradeColor(g))}">${g >= 0 ? GRADE_KO[g] : '판정 불가'}${d.score != null ? ` ${Math.round(d.score)}` : ''}</span>${conf}
-        ${d.vulnerable ? `<span class="conf" style="color:${hex(VULN)};border-color:${hex(VULN)}">평상시 취약</span>` : ''}</div>
+        ${d.vulnerable ? `<span class="conf" style="color:${hex(VULN)};border-color:${hex(VULN)}">평상시 취약</span>` : ''}
+        ${d.context?.flood_history?.length ? `<span class="conf" style="color:#1d5fbf;border-color:#1d5fbf" title="서울시 침수흔적도 2010~2025">과거 침수 ${d.context.flood_history.length}회</span>` : ''}</div>
       <div class="v-msg">${vMsg} ${eta}</div>
       <div class="v-do">${vDo}</div>
       ${bar}
@@ -378,6 +395,7 @@ async function loadDetail(bid) {
       <dt>사용승인</dt><dd>${d.approved || '-'}</dd>
     </dl>
     <b>개구부</b><ul class="reasons">${ops}</ul>
+    ${contextBox(d)}
     <div class="muted small">${d.gl_note}</div>
     ${d.source ? `<div class="muted small">건물정보 출처: ${d.source}</div>` : ''}</div></details>
     ${d.is_banjiha && !cfg.static ? `<div class="box" id="subBox"><b>침수 위험 알림 받기</b>
