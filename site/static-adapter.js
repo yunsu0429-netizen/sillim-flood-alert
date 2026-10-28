@@ -1,6 +1,9 @@
 // 공개 웹(Vercel 정적 호스팅)용: 서버 API 대신 미리 내보낸 JSON을 읽는다 (src/site/export.py).
 //   재생(2022-08-08)  → data/replay/*.json (같은 사이트)
 //   실시간            → cfg.live_base (GitHub Actions가 10분마다 갱신하는 live-data 브랜치)
+//   건물 주변 자료(과거 침수·빗물펌프장·대장 지하층) → data/ctx/<묶음>.json
+//   시나리오 분석(3D 물 차오름·차수판 비교)        → data/replay/scenario/ (지하 모델이 있는 건물 cfg.scenario_bids, 2022 재생만)
+//   Revit 모델(건물 3D)                             → data/revit/<gid>.json (cfg.revit_gids)
 // 메일 알림 신청·개구부 저장처럼 서버가 필요한 기능은 막는다.
 (function () {
   const cache = new Map();
@@ -80,12 +83,13 @@
       ? [await get(`data/replay/detail/${c}.json`), await get(`data/replay/state_${step}.json`)]
       : [await liveCached(`detail/${c}.json`), await live('state.json')];
     const rec = pack[bid];
+    const ctx = B.b ? ((await get(`data/ctx/${c}.json`).catch(() => ({})))[bid] || {}) : {};
     const base = {bid, gid: rec?.static.gid ?? null, address: `서울특별시 관악구 신림동 ${B.j}`, road: null,
       use: rec?.static.use ?? B.u, structure: rec?.static.structure ?? '', approved: rec?.static.approved ?? null,
       floors_up: B.fu, floors_down: B.fd, is_banjiha: !!B.b, gl_m: rec?.static.gl ?? null, rel_elev_m: rec?.static.rel ?? null,
       openings: rec?.static.ops ?? [], subscribers: 0, source: rec?.static.src ?? null,
-      gl_note: '지반고는 90m 해상도 DEM 보간값으로 실제와 수 m 차이가 날 수 있음',
-      vulnerable: (st.vulnerable || []).includes(bid)};
+      gl_note: '지반고는 5m 해상도 지형(수치지도 등고선) 보간값으로 실제와 수 m 차이가 날 수 있음',
+      vulnerable: (st.vulnerable || []).includes(bid), context: ctx};
     if (!B.b || !rec) return {...base, grade: -1, reasons: ['반지하 후보가 아님 (지하층 없음 또는 비주거)']};
     const s = rec.static, x = rec.steps[mode === 'replay' ? step : 0], E = cfg.engine;
     const t0 = new Date(st.cycle_time);
@@ -178,6 +182,24 @@
       return {bid};
     }
     if (p.endsWith('/api/search')) return search(qs.get('q') || '');
+    // 시나리오 분석: 공개 웹은 2022-08-08 재생만 (실시간은 지하 모델 건물이 없다고 답함)
+    const sc = p.match(/\/api\/scenario\/(\d+)$/);
+    if (sc) {
+      const bid = Number(sc[1]), cfg = await cfgP, barrier = qs.get('barrier') || 'as_is';
+      if (mode === 'replay' && (cfg.scenario_bids || []).includes(bid))
+        return get(`data/replay/scenario/${bid}/${Math.min(step, cfg.replay_times.length - 1)}_${barrier === 'none' ? 'none' : 'as_is'}.json`);
+      return {bid, scenario_a: null, scenario_b: null, barriers: {openings: {}, links: {}}, origin_time: (await STATIC_API(path.replace(/\/scenario\/\d+/, '/state'))).cycle_time};
+    }
+    if (p.endsWith('/api/scenario')) {
+      const cfg = await cfgP;
+      if (mode === 'replay') return get(`data/replay/scenario/summary_${Math.min(step, cfg.replay_times.length - 1)}.json`);
+      return {origin_time: (await live('state.json')).cycle_time, scenario_a_all: null, buildings: [], tests: 0};
+    }
+    const rm = p.match(/\/api\/revit\/model\/(\w+)$/);
+    if (rm) {
+      if (!((await cfgP).revit_gids || []).includes(rm[1])) throw new Error('이 건물의 Revit 모델이 없습니다');
+      return get(`data/revit/${rm[1]}.json`);
+    }
     throw new Error(`지원하지 않는 요청: ${p}`);
   };
 })();

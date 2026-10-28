@@ -10,6 +10,7 @@ r"""공개 웹(Vercel 정적 호스팅)용 JSON 내보내기.
 
 실행: .venv\\Scripts\\python -m src.site.export static site/data
       .venv\\Scripts\\python -m src.site.export live out/
+      .venv\\Scripts\\python -m src.site.export extras site/data   (최근 화면 기능 자료만 다시: 건물 주변·시나리오·Revit 모델)
 """
 import json
 import logging
@@ -190,6 +191,44 @@ def export_static(out: Path):
                 p.write_bytes(terrain_tile(z, x, y))
                 cnt += 1
     log.info("정적 내보내기 완료: 재생 %d단계, 상세 %d묶음, 지형 타일 %d장", len(rp.snaps), len(chunks), cnt)
+    export_extras(out, main)
+
+
+def export_extras(out: Path, main=None):
+    """최근 화면 기능용 추가 자료 (export_static 끝에 이어서, 또는 따로 `extras`로):
+    - ctx/<묶음>.json        : 반지하 후보별 과거 침수 이력·가까운 빗물펌프장·건축물대장 지하층 (건물 상세)
+    - replay/scenario/...    : 지하 모델이 있는 건물의 시나리오 분석, 재생 단계마다 차수판 모델 그대로·없음 (3D 물 차오름·차수판 비교)
+    - revit/<gid>.json       : Revit에서 내보낸 모델 (건물 3D). 로컬 파일 경로는 뺀다
+    config.json에 scenario_bids · revit_gids를 더한다 (없는 건물은 요청하지 않게)."""
+    from src.config import ROOT
+    from src.revit import model_store
+    main = main or _boot(with_replay=True)
+    params = main.live.p
+    main.scen = main.Scenarios(params["scenario"], ROOT / params["scenario"]["path"])
+    rp, st = main.replay_rt, main.replay_rt.engine.static
+    ctx: dict[int, dict] = {}
+    for b in np.flatnonzero(st.is_banjiha.to_numpy()):
+        ctx.setdefault(int(b) // CHUNK, {})[int(b)] = main._context(st.iloc[b])
+    for c, d in ctx.items():
+        _dump(out / "ctx" / f"{c}.json", _clean(d))
+    bids = sorted({int(b["bid"]) for b in main.scenario_summary("replay", 0)["buildings"] if b.get("bid") is not None})
+    for k in range(len(rp.snaps)):
+        _dump(out / "replay" / "scenario" / f"summary_{k}.json", _clean(main.scenario_summary("replay", k)))
+        for b in bids:
+            for barrier in ("as_is", "none"):
+                _dump(out / "replay" / "scenario" / str(b) / f"{k}_{barrier}.json",
+                      _clean(main.scenario_building(b, "replay", k, barrier)))
+    gids = []
+    for m in model_store.listing():
+        d = model_store.load(m["web_id"])
+        if d:
+            d.pop("revit_file", None)
+            _dump(out / "revit" / f"{m['web_id']}.json", d)
+            gids.append(m["web_id"])
+    cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))
+    cfg.update({"scenario_bids": bids, "revit_gids": gids})
+    _dump(out / "config.json", cfg)
+    log.info("추가 자료: 건물 주변 %d묶음, 시나리오 건물 %s × 재생 %d단계, Revit 모델 %d개", len(ctx), bids, len(rp.snaps), len(gids))
 
 
 def _tile(lon, lat, z):
@@ -252,4 +291,4 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)   # 요청 URL에 인증키가 들어 있어 공개 로그에 남기지 않음
     what, dest = sys.argv[1], Path(sys.argv[2])
-    {"static": export_static, "live": export_live}[what](dest)
+    {"static": export_static, "live": export_live, "extras": export_extras}[what](dest)

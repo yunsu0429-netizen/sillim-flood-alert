@@ -365,7 +365,7 @@ async function loadDetail(bid) {
     </div>` : '<div class="verdict" style="border-color:#9a9a9a"><div class="v-msg">반지하 후보가 아닌 건물입니다 (지하층 없음 또는 비주거).</div></div>';
   const actions = `<div class="actions">
       ${d.is_banjiha && !cfg.static ? '<button type="button" class="primary" id="btnGoSub">알림 받기</button>' : ''}
-      ${d.is_banjiha && !cfg.static ? '<button type="button" id="btnScenOne">시나리오 분석</button>' : ''}
+      ${d.is_banjiha ? '<button type="button" id="btnScenOne">시나리오 분석</button>' : ''}
       <button type="button" id="btnSv">거리뷰 · 개구부</button>
     </div>`;
   $('detail').innerHTML = `
@@ -407,7 +407,7 @@ async function loadDetail(bid) {
   sheet(false);                                        // 휴대폰: 건물 상세가 위로 올라오면 요약 시트는 접는다
   if ($('btnGoSub')) $('btnGoSub').onclick = () => { $('subBox').scrollIntoView({behavior: 'smooth', block: 'center'}); $('subEmail').focus(); };  $('btnSv').onclick = () => openStreetView(d);
   if ($('btnScenOne')) $('btnScenOne').onclick = () => openScenario(bid);
-  if (d.is_banjiha && !cfg.static) barrierCompare(bid).then(c => {   // 차수판이 설치된 건물만 비교 상자를 붙인다
+  if (d.is_banjiha) barrierCompare(bid).then(c => {   // 차수판이 설치된 건물만 비교 상자를 붙인다 (공개 웹은 2022 재생의 지하 모델 건물만)
     if (c.off && selected && selected.id === bid && $('barrierCmp')) $('barrierCmp').innerHTML = barrierCmpBox(c);
   }).catch(e => console.warn(e));
   for (const b of document.querySelectorAll('#detail .op-del')) b.onclick = async () => {
@@ -438,13 +438,12 @@ function openPage(d) {
   RevitViewer.open({
     gid: d.gid, title: d.address, onClose: closePage,
     fetchModel: async gid => {
-      if (!cfg.static && gid) { try { return await api(`/api/revit/model/${gid}`); } catch { /* 없음 → 외형 */ } }
+      if (gid && (!cfg.static || (cfg.revit_gids || []).includes(gid))) { try { return await api(`/api/revit/model/${gid}`); } catch { /* 없음 → 외형 */ } }
       return massModel(d);
     },
     fetchStamp: cfg.static || !d.gid ? null : async () => (await api('/api/revit/models')).find(x => x.web_id === d.gid)?.received_at,
     fetchWebOpenings: cfg.static ? null : () => api(`/api/building/${d.bid}/openings`),   // 거리뷰에서 입력한 개구부 (저장하면 바로)
     fetchScenario: async () => {                                  // 시나리오 분석(모델 그대로) — 3D 물 차오름·세대 문 막힘에 씀
-      if (cfg.static) return null;
       const r = (await barrierCompare(d.bid)).on;
       return r.scenario_b && r.scenario_b.record ? r : null;
     },
@@ -989,7 +988,7 @@ async function main() {
   grades = new Array(buildings.length).fill(-1);
   initDeck();
   bindUi();
-  if (cfg.static) $('btnScenario').classList.add('hidden');
+  if (cfg.static) $('btnScenario').title = '공개 웹: 2022-08-08 사례에서 지하 모델이 있는 건물만';
   await refresh();
   loopTimer = setTimeout(loop, 1000);
   // 링크는 건물 고유 ID(gid)로 공유한다. 예전 ?bid= 링크도 열리지만 데이터 갱신 뒤에는 다른 건물일 수 있다.

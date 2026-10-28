@@ -125,12 +125,31 @@ const redraw = () => {
   recolor2d();
 };
 
+// 고른 건물로 확대: 건물 크기에 맞춰 가깝게(줌 18.3~19.5), 왼쪽 요약 패널·오른쪽 상세 패널(휴대폰은 아래 시트)에
+// 가리지 않는 남은 화면의 가운데에 오도록 중심을 옮긴다.
 function flyTo(b) {
   const xs = b.p.map(p => p[0]), ys = b.p.map(p => p[1]);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
   const v = deckgl.getViewports()[0];   // 링크로 바로 열면 첫 그리기 전이라 아직 없을 수 있음
+  const W = innerWidth, H = innerHeight, phone = matchMedia('(max-width: 760px)').matches;
+  const pad = phone ? {left: 0, right: 0, top: 90, bottom: Math.round(H * 0.5)}
+    : {left: ($('left').getBoundingClientRect().right || 0) + 12, top: 60, bottom: 70,
+       right: 24};
+  const span = Math.max((Math.max(...xs) - Math.min(...xs)) * 88000, (Math.max(...ys) - Math.min(...ys)) * 111000, 8);   // m (위도 37.5°)
+  const room = Math.max(160, Math.min(W - pad.left - pad.right, H - pad.top - pad.bottom));   // 남은 화면 (px)
+  const cosLat = Math.cos(cy * Math.PI / 180);
+  // 건물이 남은 화면의 약 45%를 차지하는 줌 (줌 z에서 화면 1px = 156543·cosφ / 2^z m).
+  // 18.2 넘게는 안 됨: 지형 고도(신림동 ≈ 90m)를 올린 장면이라 카메라가 지형에 닿아 화면이 비어 버림 (18.5부터, 2026-10-26 확인)
+  const zoom = Math.max(17.6, Math.min(18.2, Math.log2(156543.03 * cosLat * room * 0.45 / span)));
+  const mpp = 156543.03 * cosLat / 2 ** zoom;
+  // 남은 화면의 가운데(화면 중심에서 오른쪽 dx, 아래 dy px)에 건물이 오도록 카메라 중심을 반대로 옮긴다. 기울기 60°라 세로 거리는 약 1.8배
+  const dx = (pad.left - pad.right) / 2, dy = (pad.top - pad.bottom) / 2;
+  const th = (v ? v.bearing : last3d.bearing) * Math.PI / 180;               // 화면 오른쪽 = (cosθ, −sinθ), 위 = (sinθ, cosθ) (동, 북)
+  const east = -dx * mpp * Math.cos(th) + dy * mpp * 1.8 * Math.sin(th);
+  const north = dx * mpp * Math.sin(th) + dy * mpp * 1.8 * Math.cos(th);
   deckgl.setProps({initialViewState: {
-    bearing: v ? v.bearing : last3d.bearing, maxPitch: 80, longitude: (Math.min(...xs) + Math.max(...xs)) / 2, latitude: (Math.min(...ys) + Math.max(...ys)) / 2,
-    zoom: 17.5, pitch: 60, transitionDuration: 1200, transitionInterpolator: new FlyToInterpolator(),
+    bearing: v ? v.bearing : last3d.bearing, maxPitch: 80, longitude: cx + east / 88000, latitude: cy + north / 111000,
+    zoom, pitch: 60, transitionDuration: 1200, transitionInterpolator: new FlyToInterpolator(),
   }});
 }
 
@@ -151,18 +170,20 @@ async function refresh() {
   } catch (e) { console.warn(e); }
 }
 
+let loopTimer = 0;
 function loop() {
-  // 재생 중이면 배속에 맞춰 10분 단계를 넘긴다 (×60이면 실제 10초 = 재생 10분)
+  clearTimeout(loopTimer);
+  // 재생 중이면 배속에 맞춰 한 단계(5분)씩 넘긴다 (×60이면 실제 5초 = 재생 5분)
   if (mode === 'replay' && player.playing) {
     const now = Date.now();
-    if (now - player.lastTick >= 600000 / player.speed) {
+    if (now - player.lastTick >= stepMin() * 60000 / player.speed) {
       player.lastTick = now;
       if (player.step >= cfg.replay_times.length - 1) player.playing = false;
       else player.step += 1;
     }
   }
   const wait = mode === 'replay' ? (player.playing ? 250 : 1000) : 15000;
-  refresh().finally(() => setTimeout(loop, wait));
+  refresh().finally(() => { clearTimeout(loopTimer); loopTimer = setTimeout(loop, wait); });
 }
 
 function renderState(st) {
@@ -188,7 +209,7 @@ function renderState(st) {
   const qc = st.qc || [];
   $('qcBox').innerHTML = qc.length ? `<details><summary>입력 자료 확인 필요 ${qc.length}건 (값은 고치지 않음)</summary><ul class="reasons">${qc.map(f =>
     `<li>${f.ts.slice(11, 16)} ${f.kind === 'rain' ? '강우계' : '하수관'} ${f.id}: ${f.value} — ${f.reason}</li>`).join('')}</ul></details>` : '';
-  $('btnPlay').textContent = player.playing ? '일시정지' : '재생';
+  timelineUi(st);
   const keys = ['낮음', '주의', '경고', '위험', '데이터 없음'];
   $('counts').innerHTML = keys.map((k, i) =>
     `<div style="background:${hex(i < 4 ? COLORS[i] : NONE)}"><b>${st.counts[k]}</b>${k}</div>`).join('');
@@ -277,6 +298,22 @@ function indoorBox(d) {
     ${I.grade ? '' : '<div class="muted small">등급은 아직 기존 방식(개구부 초과)으로 정합니다 — 실내 수위는 참고 표시.</div>'}</div>`;
 }
 
+// 과거 침수 이력(서울시 침수흔적도) · 가까운 빗물펌프장 · 건축물대장 지하층 용도 (자료가 있는 것만)
+function contextBox(d) {
+  const c = d.context || {}, fh = c.flood_history || [], reg = c.register, pump = c.pump;
+  const regTxt = !reg ? '<span class="muted">아직 받지 않음 (건축HUB 층별개요)</span>'
+    : !reg.basement.length ? '대장에 지하층 기록 없음'
+    : `${reg.basement_residential === 1 ? '<b>지하 주거로 등록</b>' : reg.basement_residential === 0 ? '<b>지하 비주거로 등록</b> <span class="muted small">(지하실 등이어도 실제 거주가 흔함 — 확인 필요)</span>' : ''} · ` +
+      reg.basement.map(f => `${f.dong ? f.dong + ' ' : ''}${f.name} ${f.use}${f.area_m2 ? ` ${Math.round(f.area_m2)}㎡` : ''}`).join(', ');
+  return `<dl>
+      <dt>과거 침수</dt><dd>${fh.length ? `<b>${fh.length}회</b> — ` + fh.map(h =>
+        `${h.date}${h.depth_m ? ` (${Math.round(h.depth_m * 100)}cm)` : ''}${h.kind !== '조사' ? ' <span class="muted small">신고</span>' : ''}`).join(', ')
+        : '<span class="muted">기록 없음</span>'} <span class="muted small">서울시 침수흔적도 2010~2025</span></dd>
+      <dt>빗물펌프장</dt><dd>${pump ? `${pump.name} (${pump.dist_m.toLocaleString()}m)` : '-'}</dd>
+      <dt>대장 지하층</dt><dd>${regTxt}</dd>
+    </dl>`;
+}
+
 async function select(bid, fly = true) {
   selected = buildings[bid];
   redraw();
@@ -299,49 +336,83 @@ async function loadDetail(bid) {
     : `<b>약 ${d.estimated_flood_time_min}분 뒤(${d.estimated_flood_clock}) 개구부 유입 예상</b>` +
       (d.estimated_protected_flood_time_min != null && d.opening?.barrier_m ? ` · 차수판 설치 시 ${d.estimated_protected_flood_time_min}분 뒤` : '');
   const pr = d.prediction;
-  const opq = {manual: '사람 입력', observed: '현장 실측', ai_estimate: 'AI 육안 추정(신뢰도 낮음)', imputed: `평균 대체값(입력된 ${d.opening?.imputed_from}동 평균)`};
+  const opq = {manual: '사람 입력', observed: '현장 실측', spaces: '공간망 입력(Revit·직접)', spaces_assumed: '공간망 입력(문턱 가정값)',
+    ai_estimate: 'AI 육안 추정(신뢰도 낮음)', imputed: `평균 대체값(입력된 ${d.opening?.imputed_from}동 평균)`};
   const sw = d.sewer;
   const tl = d.alert_timeline ? `<div class="box"><b>이 건물 알림 타임라인 (재생, 실제 발송 없음)</b><ul class="reasons">${d.alert_timeline.length ? d.alert_timeline.map(a =>
     `<li>${a.t.slice(11, 16)} ${a.kind === 'pre' ? `사전경보: ${a.minutes}분 뒤(${a.eta.slice(11, 16)}) ${GRADE_KO[a.level]} 예상${a.t_flood ? ' · 개구부 유입' : ''}` : `현재 경보: ${GRADE_KO[a.level]}`}</li>`).join('') : '<li class="muted">이 시각까지 알림 없음</li>'}</ul></div>` : '';
   const ops = d.openings.length ? d.openings.map(o =>
     `<li>${o.kind === 'door' ? '출입구' : '창문'}: 바깥 지면 위 <b>${(o.sill_above_ground_m * 100).toFixed(0)}cm</b>부터 유입 가능` +
-    `${o.barrier_m ? ` (차수판 ${o.barrier_m}m)` : ''} <span class="muted small">${o.source || ''}</span></li>`).join('')
+    `${o.barrier_m ? ` (차수판 ${o.barrier_m}m)` : ''} <span class="muted small">${o.source || ''}</span>` +
+    (cfg.static ? '' : ` <button type="button" class="op-del" data-oid="${o.id}" aria-label="이 개구부 삭제">삭제</button>`) + `</li>`).join('')
     : '<li class="muted">등록된 개구부 없음 — 거리뷰를 보고 입력할 수 있습니다.</li>';
+  // 맨 위: 주민이 바로 알아야 할 것 (지금 등급 · 몇 분 뒤 · 할 일). 근거·수치는 아래 접기 영역
+  const VERDICT = [
+    ['지금은 침수 위험이 낮습니다.', '비 소식과 재난문자를 확인하세요.'],
+    ['비가 오고 있어 주의가 필요합니다.', '창문·출입구 주변 배수구를 확인하고, 차수판이 있으면 준비하세요.'],
+    ['곧 물이 들어올 수 있습니다.', '차수판을 설치하고 귀중품·전기제품을 높은 곳으로 옮기세요. 대피 경로를 확인하세요.'],
+    ['물이 들어올 위험이 큽니다.', '반지하에 있다면 지금 지상으로 대피하세요. 문이 수압으로 안 열릴 수 있습니다.'],
+  ];
+  const [vMsg, vDo] = g >= 0 ? VERDICT[g] : ['판정할 자료가 부족합니다.', '공식 재난문자와 기상 특보를 확인하세요.'];
+  const verdict = d.is_banjiha ? `
+    <div class="verdict" style="border-color:${hex(gradeColor(g))}">
+      <div class="v-top"><span class="grade" style="background:${hex(gradeColor(g))}">${g >= 0 ? GRADE_KO[g] : '판정 불가'}${d.score != null ? ` ${Math.round(d.score)}` : ''}</span>${conf}
+        ${d.vulnerable ? `<span class="conf" style="color:${hex(VULN)};border-color:${hex(VULN)}">평상시 취약</span>` : ''}
+        ${d.context?.flood_history?.length ? `<span class="conf" style="color:#1d5fbf;border-color:#1d5fbf" title="서울시 침수흔적도 2010~2025">과거 침수 ${d.context.flood_history.length}회</span>` : ''}</div>
+      <div class="v-msg">${vMsg} ${eta}</div>
+      <div class="v-do">${vDo}</div>
+      ${bar}
+    </div>` : '<div class="verdict" style="border-color:#9a9a9a"><div class="v-msg">반지하 후보가 아닌 건물입니다 (지하층 없음 또는 비주거).</div></div>';
+  const actions = `<div class="actions">
+      ${d.is_banjiha && !cfg.static ? '<button type="button" class="primary" id="btnGoSub">알림 받기</button>' : ''}
+      ${d.is_banjiha ? '<button type="button" id="btnScenOne">시나리오 분석</button>' : ''}
+      <button type="button" id="btnSv">거리뷰 · 개구부</button>
+    </div>`;
   $('detail').innerHTML = `
-    <h3 style="font-size:16px">${d.address}</h3>
-    ${d.road && d.road.road ? `<div class="muted small" style="margin:-4px 0 8px">도로명 ${d.road.road}${d.road.building ? ` · ${d.road.building}` : ''}</div>` : ''}
-    ${d.is_banjiha ? `<span class="grade" style="background:${hex(gradeColor(g))}">${g >= 0 ? GRADE_KO[g] : '판정 불가'} ${d.score != null ? Math.round(d.score) : ''}</span> ${conf}
-      ${d.vulnerable ? `<span class="conf" style="color:${hex(VULN)};border-color:${hex(VULN)}">평상시 취약</span>` : ''}
-      <div class="muted small" style="margin-top:4px">${d.index_label}</div>
-      ${bar}<div class="small" style="margin:4px 0">${eta}</div>
+    <h2 class="d-addr">${d.address}</h2>
+    ${d.road && d.road.road ? `<div class="muted small d-road">도로명 ${d.road.road}${d.road.building ? ` · ${d.road.building}` : ''}</div>` : ''}
+    ${verdict}
+    ${actions}
+    <div id="barrierCmp"></div>
+    ${d.is_banjiha ? `<details class="d-sec"><summary>판정 근거 (수심·하수관·점수)</summary><div class="d-body">
+      <div class="muted small">${d.index_label}</div>
       <dl>
         <dt>지표면 물깊이</dt><dd>지금 ${pct(pr.ground_flood_depth_m[0])} → 60분 뒤 ${pct(pr.ground_flood_depth_m[6])}</dd>
         <dt>개구부 초과</dt><dd>지금 ${pct(pr.opening_excess_depth_m[0])} → 60분 뒤 ${pct(pr.opening_excess_depth_m[6])}</dd>
         <dt>개구부 문턱</dt><dd>${pct(d.opening?.sill_m)} <span class="muted small">${opq[d.opening?.quality] || ''}</span></dd>
         <dt>하수관 수위계</dt><dd>${sw ? `${sw.station} (${sw.distance_m}m)<br><span class="small">수위 ${sw.level_m ?? '-'}m · ${sw.rise30_cm_min ?? '-'}cm/분 · 용량 대비 ${sw.util_now != null ? Math.round(sw.util_now * 100) + '%' : '-'}</span><br><span class="muted small">용량 기준 ${sw.h_crit_m}m (${sw.h_crit_src})</span>` : '반경 안 수위계 없음'}</dd>
         <dt>점수 구성</dt><dd class="small">개구부 ${d.components.opening[0] ?? '-'} · 하수관 ${d.components.sewer[0] ?? '-'} · 강우 ${d.components.rain[0] ?? '-'} · 지형 ${d.components.terrain[0] ?? '-'}</dd>
-      </dl>` : '<span class="muted">반지하 후보 아님</span>'}
-    <ul class="reasons">${d.reasons.map(r => `<li>${r}</li>`).join('')}</ul>
-    ${d.is_banjiha ? indoorBox(d) : ''}
-    ${tl}
+      </dl>
+      <ul class="reasons">${d.reasons.map(r => `<li>${r}</li>`).join('')}</ul></div></details>` : `<ul class="reasons">${d.reasons.map(r => `<li>${r}</li>`).join('')}</ul>`}
+    ${d.is_banjiha && indoorBox(d) ? `<details class="d-sec"><summary>실내 침수 (들어온 물 누적)</summary><div class="d-body">${indoorBox(d)}</div></details>` : ''}
+    ${tl ? `<details class="d-sec"><summary>알림 타임라인 (재생)</summary><div class="d-body">${tl}</div></details>` : ''}
+    <details class="d-sec"><summary>건물 정보 · 개구부</summary><div class="d-body">
     <dl>
       <dt>용도</dt><dd>${d.use || '-'} · ${d.structure || ''}</dd>
       <dt>층수</dt><dd>지상 ${d.floors_up}층 · 지하 ${d.floors_down}층</dd>
-      <dt>지반고(DEM)</dt><dd>${d.gl_m ?? '-'} m <span class="muted small">(90m DEM 보간)</span></dd>
+      <dt>지반고</dt><dd>${d.gl_m ?? '-'} m <span class="muted small">(수치지도 등고선 5m 격자 보간)</span></dd>
       <dt>주변 대비</dt><dd>${d.rel_elev_m ?? '-'} m</dd>
       <dt>사용승인</dt><dd>${d.approved || '-'}</dd>
     </dl>
-    <div class="box"><b>개구부</b><ul class="reasons">${ops}</ul>
-      <button id="btnSv">거리뷰 보고 개구부 입력</button></div>
-    ${d.is_banjiha && !cfg.static ? `<div class="box"><b>침수 위험 알림 받기</b>
+    <b>개구부</b><ul class="reasons">${ops}</ul>
+    ${contextBox(d)}
+    <div class="muted small">${d.gl_note}</div>
+    ${d.source ? `<div class="muted small">건물정보 출처: ${d.source}</div>` : ''}</div></details>
+    ${d.is_banjiha && !cfg.static ? `<div class="box" id="subBox"><b>침수 위험 알림 받기</b>
       <div class="muted small">이 건물의 위험 등급이 올라가면 이메일로 알려드립니다. 확인 메일의 링크를 눌러야 시작됩니다.</div>
       <form id="subForm"><input id="subEmail" type="email" placeholder="이메일 주소" required><button>알림 등록</button></form>
       <div id="subMsg" class="small"></div>
-      <div class="muted small">현재 이 건물 알림 구독 ${d.subscribers}명</div></div>` : ''}
-    <div class="muted small" style="margin-top:8px">${d.gl_note}</div>
-    ${d.source ? `<div class="muted small">건물정보 출처: ${d.source}</div>` : ''}`;
-  $('right').classList.remove('hidden');
-  $('btnSv').onclick = () => openStreetView(d);
+      <div class="muted small">현재 이 건물 알림 구독 ${d.subscribers}명</div></div>` : ''}`;
+  openPage(d);
+  sheet(false);                                        // 휴대폰: 건물 상세가 위로 올라오면 요약 시트는 접는다
+  if ($('btnGoSub')) $('btnGoSub').onclick = () => { $('subBox').scrollIntoView({behavior: 'smooth', block: 'center'}); $('subEmail').focus(); };  $('btnSv').onclick = () => openStreetView(d);
+  if ($('btnScenOne')) $('btnScenOne').onclick = () => openScenario(bid);
+  if (d.is_banjiha) barrierCompare(bid).then(c => {   // 차수판이 설치된 건물만 비교 상자를 붙인다 (공개 웹은 2022 재생의 지하 모델 건물만)
+    if (c.off && selected && selected.id === bid && $('barrierCmp')) $('barrierCmp').innerHTML = barrierCmpBox(c);
+  }).catch(e => console.warn(e));
+  for (const b of document.querySelectorAll('#detail .op-del')) b.onclick = async () => {
+    if (await deleteOpening(d.bid, Number(b.dataset.oid))) loadDetail(d.bid);
+  };
   const f = $('subForm');
   if (f) f.onsubmit = async e => {
     e.preventDefault();
@@ -352,6 +423,56 @@ async function loadDetail(bid) {
       msg.style.color = '#17602f'; msg.textContent = r.message;
     } catch (err) { msg.style.color = '#b42318'; msg.textContent = err.message; }
   };
+}
+
+// ---------- 건물 화면 (지도에서 건물을 고르면 지도 대신 그 건물의 3D와 정보만) ----------
+// 3D: Revit '내보내기'로 올라온 모델이 있으면 그것, 없으면 건물 정보(외곽선·높이·층수)로 만든 외형.
+// 화면이 열려 있는 동안 새 Revit 모델이 올라오면 뷰어가 알아서 바꿔 그린다. '지도로'·Esc = 지도로 돌아감.
+let pageGid = null;
+
+function openPage(d) {
+  const key = d.gid || `bid${d.bid}`;
+  if (pageGid === key && RevitViewer.isOpen()) { RevitViewer.refreshScenario(); return; }   // 주기적 새로고침·재생 시점 이동: 정보와 3D 물 흐름만 다시
+  pageGid = key;
+  $('bldInfo').scrollTop = 0;
+  RevitViewer.open({
+    gid: d.gid, title: d.address, onClose: closePage,
+    fetchModel: async gid => {
+      if (gid && (!cfg.static || (cfg.revit_gids || []).includes(gid))) { try { return await api(`/api/revit/model/${gid}`); } catch { /* 없음 → 외형 */ } }
+      return massModel(d);
+    },
+    fetchStamp: cfg.static || !d.gid ? null : async () => (await api('/api/revit/models')).find(x => x.web_id === d.gid)?.received_at,
+    fetchWebOpenings: cfg.static ? null : () => api(`/api/building/${d.bid}/openings`),   // 거리뷰에서 입력한 개구부 (저장하면 바로)
+    fetchScenario: async () => {                                  // 시나리오 분석(모델 그대로) — 3D 물 차오름·세대 문 막힘에 씀
+      const r = (await barrierCompare(d.bid)).on;
+      return r.scenario_b && r.scenario_b.record ? r : null;
+    },
+  });
+}
+
+function closePage() {
+  pageGid = null;
+  selected = null;
+  selectedGid = null;
+  redraw();
+  history.replaceState(null, '', `?mode=${mode}`);
+}
+
+// Revit 모델이 없는 건물: 외곽선을 건물 높이만큼 세우고, 지하층은 층당 2.7m로 가정해 아래로 (건물 기준 m, 다른 모델과 같은 좌표)
+function massModel(d) {
+  const p = buildings[d.bid].p;
+  const ring = p.length > 3 && p[0][0] === p[p.length - 1][0] && p[0][1] === p[p.length - 1][1] ? p.slice(0, -1) : p;
+  const lon0 = ring.reduce((a, q) => a + q[0], 0) / ring.length, lat0 = ring.reduce((a, q) => a + q[1], 0) / ring.length;
+  const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110950;
+  const poly = ring.map(([x, y]) => [+((x - lon0) * kx).toFixed(3), +((y - lat0) * ky).toFixed(3)]);
+  const h = d.height_m || Math.max(1, d.floors_up || 1) * 3, fd = d.floors_down || 0;
+  const els = [{id: '지상', kind: 'mass', type: '건물 외형', source: '건물 정보', z: [0, h], poly,
+    props: {'용도': d.use || '-', '구조': d.structure || '-', '지상 층수': d.floors_up ?? '-', '높이 (m)': h, '사용승인': d.approved || '-'}}];
+  if (fd > 0) els.push({id: '지하', kind: 'massb', type: '지하층 (가정)', source: '건물 정보', z: [-2.7 * fd, 0], poly,
+    props: {'지하 층수': fd, '깊이': '층당 2.7m로 가정'}});
+  return {elements: els, outline: poly, counts: {}, received_at: null,
+    mass: `Revit 모델 없음 — 건물 정보로 만든 외형 (높이 ${h.toFixed(1)}m · 지상 ${d.floors_up ?? '-'}층 · 지하 ${fd}층). ` +
+      'Revit에서 [가져오기] → 모델링 → [내보내기]하면 실제 모델로 바뀝니다'};
 }
 
 // ---------- 2D 네이버 지도 ----------
@@ -548,19 +669,54 @@ async function openStreetView(d) {
   };
 }
 
+// 웹에서 입력한 개구부 삭제 (입력과 같은 관리자 권한). 지우면 판정을 바로 다시 계산하고, 열린 Revit 뷰어도 5초 안에 반영
+async function deleteOpening(bid, oid) {
+  if (!confirm('이 개구부 입력을 지울까요? 판정에서도 빠집니다.')) return false;
+  try {
+    await api(`/api/building/${bid}/openings/${oid}`, {method: 'DELETE', headers: adminToken ? {'X-Admin-Token': adminToken} : {}});
+    return true;
+  } catch (err) { alert('삭제하지 못했습니다: ' + err.message); return false; }
+}
+
 function seekTo(hhmm) {
   const i = cfg.replay_times.indexOf(hhmm);
   if (i >= 0) { player.step = i; refresh(); }
 }
 
-// ---------- 모드 선택 (실시간 / 2022년 사례) ----------
+// ---------- 시점 막대 (2022-08-08 사례 재생 ~ 지금 실시간을 막대 하나로) ----------
+// 막대 값 0 … N-1 = 재생 단계, N(맨 오른쪽) = 지금(실시간 강우). 막대를 옮기면 그 자료로 바뀐다.
+const stepMin = () => cfg.replay_step_minutes || 10;
+const nSteps = () => cfg.replay_times.length;
+function replayLabel(i) {                                   // 단계 번호 → "8/8 21:35" (자정을 넘으면 8/9)
+  const t0 = cfg.replay_start ? new Date(cfg.replay_start) : new Date(2022, 7, 8, 18, 0);
+  const t = new Date(t0.getTime() + i * stepMin() * 60000);
+  return `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+}
+function timelineUi(st = stateCache) {
+  const live = mode === 'live', sl = $('tlSlider');
+  sl.max = String(nSteps());
+  if (!sl.matches(':active')) sl.value = String(live ? nSteps() : player.step);
+  $('tlStart').textContent = `2022 사례 ${replayLabel(0)}`;
+  $('tlEnd').textContent = replayLabel(nSteps() - 1);
+  $('tlCur').innerHTML = live ? '<b>지금</b> · 실시간 강우'
+    : `<b>${replayLabel(player.step)}</b> · 2022-08-08 사례 (${stepMin()}분 간격)`;
+  $('btnPlay').textContent = player.playing ? '❚❚' : '▶';
+  $('btnPlay').setAttribute('aria-label', player.playing ? '재생 멈춤' : '2022-08-08 사례 재생');
+  $('btnLive').classList.toggle('on', live);
+  $('timeline').classList.toggle('is-live', live);
+}
+function seekStep(v) {                                      // 막대 위치 → 모드·단계
+  if (v >= nSteps()) { setMode('live'); return; }
+  player.step = v;
+  if (mode !== 'replay') setMode('replay'); else { timelineUi(); refresh(); }
+}
+
 function applyModeUi() {
   const live = mode === 'live';
-  for (const btn of document.querySelectorAll('#modeSwitch button')) btn.classList.toggle('on', btn.dataset.mode === mode);
   const badge = $('modeBadge');
   badge.textContent = cfg.modes[mode].label;
   badge.classList.toggle('live', live);
-  document.querySelector('.controls').classList.toggle('hidden', live);
+  timelineUi();
   $('chartHint').textContent = live
     ? '최근 6시간 10분 강우량 (파랑: 신림P·관악구청 관측 평균, 주황: 기상청 예보)'
     : '막대를 클릭하면 그 시각으로 이동합니다.';
@@ -579,17 +735,225 @@ async function setMode(m) {
 }
 
 // ---------- 검색·컨트롤 ----------
+
+// ---------- 시나리오 분석 (엔진 2, 기존 등급과 별개 패널) ----------
+const scen = {showTests: (() => { try { return localStorage.getItem('scenShowTests') !== '0'; } catch { return true; } })()};
+const clockAt = (origin, m) => {
+  const t = new Date(new Date(origin).getTime() + m * 60000);
+  return `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+};
+function tmin(v, origin) {
+  if (v == null) return '<span class="muted">미도달</span>';
+  const r = Math.round(v * 10) / 10;
+  const when = r < 0 ? `${-r}분 전` : r === 0 ? '지금' : `${r}분 뒤`;
+  return `${when} <span class="muted small">(${clockAt(origin, v)})</span>`;
+}
+const cm = v => (v == null ? '-' : `${Math.round(v * 100)}cm`);
+
+function scenA(a, o) {
+  if (!a) return '<span class="muted">-</span>';
+  return `${a.flooded ? `<span class="scen-hit">침수</span> ${tmin(a.t_A_flood_min, o)}` : '침수 안 함 <span class="muted small">(계산 구간 안)</span>'}
+    · 차수판 ${a.barrier_any ? '있음' : '없음'}`;
+}
+function scenB(b, o) {
+  if (!b) return '<span class="muted">데이터 없음 (지하 모델 없음 또는 검토 전)</span>';
+  if (b.errors && b.errors.length) return '<span class="scen-err">자료 오류로 계산 안 함</span>';
+  return `유입 ${tmin(b.t_inflow_min, o)}<br>문 앞 도달 ${tmin(b.t_arrive_min, o)}<br>문 막힘 ${b.t_block_min == null ? tmin(null)
+    : `<span class="scen-hit">${tmin(b.t_block_min, o)}</span> · ${b.first_blocked_door} (기준 ${cm(b.first_blocked_block_depth_m)})`}`;
+}
+const scenMsgs = b => (b ? [...(b.errors || []).map(e => `<li class="scen-err">오류: ${e}</li>`),
+  ...(b.warnings || []).map(w => `<li class="scen-warn">경고: ${w}</li>`)].join('') : '');
+
+// 차수판 비교: 차수판이 설치된 건물(Revit 모델 그대로 = as_is에 차수판이 하나라도 있음)은 '차수판 없음'도 계산해 나란히 보여 준다
+const barrierList = r => Object.entries({...(r.barriers?.openings || {}), ...(r.barriers?.links || {})}).filter(([, h]) => h > 0);
+const cmpCache = new Map();                            // 주기적 새로고침마다 다시 계산하지 않도록 1분 보관
+async function barrierCompare(bid) {
+  const url = q(`/api/scenario/${bid}`);
+  const hit = cmpCache.get(url);
+  if (hit && Date.now() - hit.at < 60000) return hit.v;
+  const on = await api(url);
+  const v = {on, off: barrierList(on).length ? await api(q(`/api/scenario/${bid}?barrier=none`)) : null};
+  cmpCache.set(url, {at: Date.now(), v});
+  return v;
+}
+
+function barrierCmpBox({on, off}) {
+  const o = on.origin_time;
+  const A = r => (r.scenario_a ? r.scenario_a.flooded ? `<span class="scen-hit">${tmin(r.scenario_a.t_A_flood_min, o)}</span>` : '넘지 않음' : '-');
+  const B = (r, k, none) => (!r.scenario_b || !r.scenario_b.nodes ? '-' : r.scenario_b[k] == null ? none
+    : `<span class="scen-hit">${tmin(r.scenario_b[k], o)}</span>`);
+  const deep = r => { const n = r.scenario_b?.nodes; return n && n.length ? cm(Math.max(...n.map(x => x.max_depth_m || 0))) : '-'; };
+  const unitDeep = r => { const d = r.scenario_b?.doors; return d && d.length ? cm(Math.max(...d.map(x => x.unit_max_depth_m || 0))) : '-'; };
+  const tb = r => r.scenario_b?.t_block_min, ta = r => (r.scenario_a?.flooded ? r.scenario_a.t_A_flood_min : null);
+  const msg = tb(off) != null && tb(on) == null ? `차수판 덕분에 세대 문이 막히지 않습니다 (없으면 ${clockAt(o, tb(off))} 막힘).`
+    : tb(off) != null && tb(on) != null && Math.round(tb(on) - tb(off)) > 0 ? `차수판이 세대 문 막힘을 약 ${Math.round(tb(on) - tb(off))}분 늦춥니다.`
+    : tb(off) != null && tb(on) != null ? '차수판이 있어도 세대 문 막힘 시각은 같습니다 (물이 들어오는 길에 차수판이 없음).'
+    : ta(off) != null && ta(on) == null ? `차수판 덕분에 창·문으로 물이 넘지 않습니다 (없으면 ${clockAt(o, ta(off))} 유입).`
+    : ta(off) == null && tb(off) == null ? '이 시각 기준으로는 차수판이 없어도 물이 들어오지 않습니다.'
+    : '이 시각 기준으로는 차수판이 있어도 결과가 같습니다.';
+  return `<div class="box bcmp"><b>차수판 있을 때 · 없을 때</b>
+    <div class="small" style="margin:4px 0"><b>${msg}</b></div>
+    <div class="muted small">설치된 차수판: ${barrierList(on).map(([id, h]) => `${id} ${cm(h)}`).join(' · ')}</div>
+    <table><tr><th></th><th>차수판 있음</th><th>차수판 없음</th></tr>
+      <tr><td>창·문으로 물이 넘음</td><td>${A(on)}</td><td>${A(off)}</td></tr>
+      <tr><td>지하 유입</td><td>${B(on, 't_inflow_min', '없음')}</td><td>${B(off, 't_inflow_min', '없음')}</td></tr>
+      <tr><td>세대 문 막힘</td><td>${B(on, 't_block_min', '막히지 않음')}</td><td>${B(off, 't_block_min', '막히지 않음')}</td></tr>
+      <tr><td>실내 최대 수심</td><td>${deep(on)}</td><td>${deep(off)}</td></tr>
+      ${on.scenario_b?.door_leak ? `<tr><td>세대 안 최대 수심</td><td>${unitDeep(on)}</td><td>${unitDeep(off)}</td></tr>` : ''}</table>
+    <div class="muted small">판정 시각 ${o.replace('T', ' ')} 기준 · 시나리오 분석(엔진 2) 결과</div></div>`;
+}
+
+async function openScenario(bid = null) {
+  $('scenPanel').classList.remove('hidden');
+  sheet(false);
+  $('scenBody').innerHTML = '<div class="muted small">계산 중… (건물마다 수 초)</div>';
+  try {
+    if (bid != null) { const c = await barrierCompare(bid); return renderScenBuilding(c.on, c.off); }
+    renderScenSummary(await api(q('/api/scenario')));
+  } catch (e) { $('scenBody').innerHTML = `<div class="scen-err small">${e.message}</div>`; }
+}
+
+function renderScenSummary(r) {
+  const o = r.origin_time, a = r.scenario_a_all;
+  const rows = r.buildings.filter(b => scen.showTests || !b.is_test);
+  const real = r.buildings.filter(b => !b.is_test);
+  $('scenBody').innerHTML = `
+    <div class="small" style="margin:6px 0">판정 시각 <b>${o.replace('T', ' ')}</b></div>
+    ${a ? `<div class="box"><b>시나리오 A — 반지하 전체 (테스트 건물 제외)</b>
+      <div class="small">대상 ${a.buildings.toLocaleString()}동 중 개구부(차수판 윗변)를 넘는 물: <b>${a.flooded.toLocaleString()}동</b>
+      (그중 지금 이후 ${a.flooded_future.toLocaleString()}동) · 차수판 입력 ${a.with_barrier.toLocaleString()}동</div>
+      <div class="muted small">개구부 자료가 없는 건물은 기존 문턱 값(입력값 또는 평균 대체값)을 씁니다.</div></div>` : ''}
+    <div class="row" style="margin-top:10px;gap:8px;align-items:center">
+      <b style="flex:1">지하 모델이 있는 건물 ${real.length}동${r.tests ? ` + 테스트 ${r.tests}동` : ''}</b>
+      <label class="small"><input type="checkbox" id="scenShowTests" ${scen.showTests ? 'checked' : ''}> 테스트 보이기</label>
+    </div>
+    ${rows.length ? rows.map(b => `<div class="scen-card" data-bid="${b.bid ?? ''}">
+      <b>신림동 ${b.jibun || b.gid}</b>${b.is_test ? '<span class="tag-test">테스트</span>' : ''}
+      ${b.error ? `<div class="scen-err small">${b.error}</div>` : `
+      <div class="small"><b>A</b> ${scenA(b.scenario_a, o)}</div>
+      <div class="small"><b>B</b> ${scenB(b.scenario_b, o)}</div>`}</div>`).join('')
+    : '<div class="muted small" style="margin-top:6px">표시할 건물이 없습니다. Revit에서 지하 구조를 판정해 내보내면 여기에 나옵니다.</div>'}
+    ${r.tests ? `<button id="scenDelTests" style="margin-top:10px">테스트 자료 일괄 삭제 (${r.tests}동)</button>` : ''}`;
+  $('scenShowTests').onchange = e => {
+    scen.showTests = e.target.checked;
+    try { localStorage.setItem('scenShowTests', scen.showTests ? '1' : '0'); } catch {}
+    renderScenSummary(r);
+  };
+  for (const c of document.querySelectorAll('.scen-card[data-bid]')) {
+    if (c.dataset.bid === '') continue;
+    c.onclick = () => { const bid = Number(c.dataset.bid); select(bid); openScenario(bid); };
+  }
+  const del = $('scenDelTests');
+  if (del) del.onclick = async () => {
+    if (!confirm(`테스트 건물 ${r.tests}동의 시나리오 자료를 지웁니다. 원본은 data/manual/backup/에 백업됩니다. 계속할까요?`)) return;
+    try {
+      const x = await api('/api/scenario/tests/delete', {method: 'POST', headers: adminToken ? {'X-Admin-Token': adminToken} : {}});
+      alert(`삭제 ${x.deleted}동${x.backup ? ` · 백업 ${x.backup}` : ''}`);
+      openScenario();
+    } catch (e) { alert(e.message); }
+  };
+}
+
+function interpAt(xs, ys, t) {
+  if (t <= xs[0]) return ys[0];
+  for (let k = 1; k < xs.length; k++) if (xs[k] >= t) return ys[k - 1] + (ys[k] - ys[k - 1]) * (t - xs[k - 1]) / (xs[k] - xs[k - 1]);
+  return ys[ys.length - 1];
+}
+
+function renderScenBuilding(r, off = null) {
+  const o = r.origin_time, a = r.scenario_a, b = r.scenario_b;
+  const opRows = a ? a.openings.map(x => `<tr><td>${x.id}</td><td>${cm(x.sill_elev_m)}</td><td>${x.barrier_installed ? cm(x.barrier_height_m) : '없음'}</td>
+    <td>${cm(x.barrier_top_elev_m)}</td><td>${tmin(x.t_A_flood_min, o)}</td></tr>`).join('') : '';
+  const doorRows = b && b.doors ? b.doors.map(x => `<tr><td>${x.id} ${x.unit || ''}</td><td>${x.swing}</td><td>${cm(x.block_depth_m)}</td>
+    <td>${tmin(x.t_arrive_min, o)}</td><td>${tmin(x.t_block_min, o)}</td>${b.door_leak ? `<td>${cm(x.unit_max_depth_m)}</td>` : ''}</tr>`).join('') : '';
+  const nodeRows = b && b.nodes ? b.nodes.map(x => `<tr><td>${x.id}</td><td>${x.name || ''}</td><td>${cm(x.max_depth_m)}</td></tr>`).join('') : '';
+  const m = scenMsgs(b);
+  $('scenBody').innerHTML = `
+    <button id="scenBack" class="small" style="margin:6px 0">← 목록</button>
+    <div><b style="font-size:15px">신림동 ${r.jibun || ''}</b>${r.is_test ? '<span class="tag-test">테스트</span>' : ''}</div>
+    <div class="muted small">판정 시각 ${o.replace('T', ' ')}${r.source ? ` · ${r.source}` : ''}</div>
+    ${r.note ? `<div class="small muted" style="margin-top:4px">${r.note}</div>` : ''}
+    ${off ? barrierCmpBox({on: r, off}) : ''}
+    ${a ? `<div class="box"><b>시나리오 A — 개구부·차수판</b> <span class="muted small">${a.opening_source}</span>
+      <div class="small">${scenA(a, o)}</div>
+      <table><tr><th>개구부</th><th>하단</th><th>차수판</th><th>윗변</th><th>넘는 시각</th></tr>${opRows}</table></div>` : ''}
+    <div class="box"><b>시나리오 B — 지하 유입·문 막힘</b>
+      <div class="small">${scenB(b, o)}</div>
+      ${doorRows ? `<table><tr><th>세대 현관문</th><th>열림</th><th>막힘 기준</th><th>문 앞 도달</th><th>막힘</th>${b.door_leak ? '<th>세대 안 최대</th>' : ''}</tr>${doorRows}</table>` : ''}
+      ${nodeRows ? `<table><tr><th>노드</th><th>이름</th><th>최대 수심</th></tr>${nodeRows}</table>` : ''}
+      ${b && b.mass ? `<div class="muted small">유입 누계 ${b.mass.inflow_m3}m³ · 저류 ${b.mass.stored_m3}m³${b.door_leak ? ` (그중 세대 안 ${b.mass.in_units_m3}m³)` : ''}</div>` : ''}
+      ${m ? `<ul class="reasons small">${m}</ul>` : ''}
+      ${b && b.record ? '<canvas id="scenChart" height="160"></canvas>' : ''}</div>
+    <div class="muted small" style="margin-top:6px">유입식 Q = 1.59·B·H^1.65, 수심 h = V/As (日 국토교통성 2002 지하공간 침수대책 가이드라인).
+      문 막힘 기준 바깥여닫이 26cm · 안여닫이 47cm · 미상 26cm (문 앞과 세대 안 수위차). 세대 현관문은 닫혀 있되 문틈으로 물이 스며들고(세대 25㎡ 가정), 공동현관문은 열림, 배수는 무시한다고 가정합니다.</div>`;
+  $('scenBack').onclick = () => openScenario();
+  if (b && b.record && window.Chart) {
+    const T = b.record.t_min;
+    const colors = ['#1d4ed8', '#7b2cbf', '#0f766e', '#b45309'];
+    const ds = Object.entries(b.record.depth_m).map(([id, v], i) =>
+      ({label: `${id} 수심`, data: v, borderColor: colors[i % colors.length], pointRadius: 0, borderWidth: 2}));
+    const lim = [...new Set((b.doors || []).map(x => x.block_depth_m))].map(v =>
+      ({label: `문 막힘 ${Math.round(v * 100)}cm`, data: T.map(() => v), borderColor: '#b42318', borderDash: [4, 3], pointRadius: 0, borderWidth: 1}));
+    const ext = r.h_ext ? [{label: '바깥 수심', data: T.map(t => interpAt(r.h_ext.t_min, r.h_ext.depth_m, t)),
+      borderColor: '#888', pointRadius: 0, borderWidth: 1}] : [];
+    new Chart($('scenChart'), {type: 'line', data: {labels: T.map(t => (t % 60 === 0 ? `${t}` : '')), datasets: [...ext, ...ds, ...lim]},
+      options: {animation: false, plugins: {legend: {labels: {boxWidth: 10, font: {size: 10}}}},
+        scales: {x: {title: {display: true, text: '판정 시각 기준 분'}, ticks: {autoSkip: false, maxRotation: 0, font: {size: 9}}},
+          y: {title: {display: true, text: '수심 (m)'}}}}});
+  }
+}
+
+// ---------- 휴대폰 아래 시트 · 도움말 · 키보드 ----------
+const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+/** 휴대폰에서 왼쪽 요약 패널(아래 시트)을 펼치거나 접는다. 데스크톱에서는 아무 일도 안 함. */
+function sheet(open) {
+  if (!isPhone()) return;
+  $('left').classList.toggle('collapsed', !open);
+  $('sheetHandle').setAttribute('aria-expanded', String(open));
+  $('sheetHandle').setAttribute('aria-label', open ? '패널 접기' : '패널 펼치기');
+}
+
+function bindUiExtras() {
+  sheet(false);
+  $('sheetHandle').onclick = () => sheet($('left').classList.contains('collapsed'));
+  $('searchInput').addEventListener('focus', () => sheet(true));
+  $('btnHelp').onclick = () => {
+    const open = $('helpBox').classList.toggle('hidden') === false;
+    $('btnHelp').setAttribute('aria-expanded', String(open));
+  };
+  document.addEventListener('keydown', e => {           // Esc: 가장 위에 열린 것부터 닫기
+    if (e.key !== 'Escape') return;
+    if (!$('svModal').classList.contains('hidden')) $('svModal').classList.add('hidden');
+    else if (!$('scenPanel').classList.contains('hidden')) $('scenPanel').classList.add('hidden');
+    else if (window.RevitViewer?.isOpen()) RevitViewer.close();
+    else if (!$('helpBox').classList.contains('hidden')) $('btnHelp').click();
+  });
+  for (const id of ['topList', 'searchResults']) {        // 목록 항목을 키보드(Enter)로도 고를 수 있게
+    $(id).addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.click) e.target.click(); });
+    new MutationObserver(() => {
+      for (const el of $(id).querySelectorAll('li, div')) { el.tabIndex = 0; el.setAttribute('role', id === 'topList' ? 'button' : 'option'); }
+    }).observe($(id), {childList: true});
+  }
+  window.matchMedia('(max-width: 760px)').addEventListener('change', e => { if (!e.matches) $('left').classList.remove('collapsed'); else sheet(false); });
+}
+
 function bindUi() {
+  bindUiExtras();
+  $('btnScenario').onclick = () => openScenario();
+  $('closeScen').onclick = () => $('scenPanel').classList.add('hidden');
   for (const b of document.querySelectorAll('#viewSwitch button')) b.onclick = () => setView(b.dataset.view);
-  $('btnPlay').onclick = () => {
-    if (!player.playing && player.step >= cfg.replay_times.length - 1) player.step = 0;
+  $('btnPlay').onclick = async () => {                       // 지금(실시간)에서 누르면 2022 사례 처음부터 재생
+    const wasLive = mode === 'live';
+    if (wasLive || (!player.playing && player.step >= nSteps() - 1)) player.step = 0;
+    if (wasLive) await setMode('replay');
     player.playing = !player.playing;
     player.lastTick = Date.now();
-    refresh();
+    timelineUi();
+    loop();                                                 // 실시간의 긴 대기(15초)를 끊고 바로 재생 주기로
   };
-  $('btnReset').onclick = () => { player.step = 0; player.playing = false; refresh(); };
+  $('tlSlider').oninput = e => { player.playing = false; seekStep(Number(e.target.value)); };
+  $('btnLive').onclick = () => setMode('live');
   $('speed').onchange = e => { player.speed = Number(e.target.value); };
-  $('closeRight').onclick = () => { $('right').classList.add('hidden'); selected = null; redraw(); };
   $('svClose').onclick = () => $('svModal').classList.add('hidden');
   $('topList').onclick = e => { const li = e.target.closest('li'); if (li) select(Number(li.dataset.bid)); };
   $('searchForm').onsubmit = async e => {
@@ -613,7 +977,6 @@ async function main() {
   const params = new URLSearchParams(location.search);
   mode = cfg.modes[params.get('mode')] ? params.get('mode') : cfg.default_mode;
   if (mode === 'replay' && params.get('step')) player.step = Math.max(0, Number(params.get('step')) || 0);   // 재생 시점 링크
-  for (const btn of document.querySelectorAll('#modeSwitch button')) btn.onclick = () => setMode(btn.dataset.mode);
   applyModeUi();
   $('notice').textContent = cfg.notice;
   if (cfg.streamlit_url) $('notice').insertAdjacentHTML('beforeend',
@@ -625,8 +988,9 @@ async function main() {
   grades = new Array(buildings.length).fill(-1);
   initDeck();
   bindUi();
+  if (cfg.static) $('btnScenario').title = '공개 웹: 2022-08-08 사례에서 지하 모델이 있는 건물만';
   await refresh();
-  setTimeout(loop, 1000);
+  loopTimer = setTimeout(loop, 1000);
   // 링크는 건물 고유 ID(gid)로 공유한다. 예전 ?bid= 링크도 열리지만 데이터 갱신 뒤에는 다른 건물일 수 있다.
   const gid = params.get('gid'), bid = params.get('bid');
   if (gid) {

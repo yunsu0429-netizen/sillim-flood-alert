@@ -12,7 +12,7 @@ WEB, SITE = ROOT / "web", ROOT / "site"
 
 def build():
     SITE.mkdir(exist_ok=True)
-    for f in ("app.js", "style.css", "static-adapter.js"):
+    for f in ("app.js", "style.css", "static-adapter.js", "revit-viewer.js"):
         shutil.copy2(WEB / f, SITE / f)
     html = (WEB / "index.html").read_text(encoding="utf-8")
     tag = '<script src="app.js'
