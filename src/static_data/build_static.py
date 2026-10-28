@@ -114,15 +114,16 @@ def main():
     if dup:
         log.warning("건물 고유 ID(gid) 중복 %d건 — 구독 재연결이 모호할 수 있음", dup)
 
-    # 건축물대장 층별개요(받아 둔 것만): 지하층이 모두 비주거(주차장·창고 등)면 반지하 후보에서 뺀다. 미확인은 그대로
+    # 건축물대장 층별개요(받아 둔 것만): 지하층 주거 여부를 기록만 한다 (1 주거 / 0 모두 비주거 / 없음 미확인).
+    # 대장상 '지하실·창고'여도 실제로 사는 반지하가 많아(2026-10-28 결정) 후보에서 빼지 않고 상세에 '실제 거주 확인 필요'로 표시
     reg = bld_register.load_cache()
     gdf["reg_basement_res"] = [bld_register.basement_residential(reg[p]["floors"]) if p in reg else None
                                for p in gdf["pnu"].astype(str)]
     gdf["reg_basement_res"] = gdf["reg_basement_res"].astype("Int64")
-    drop = gdf["is_banjiha"] & (gdf["reg_basement_res"] == 0).fillna(False)
-    gdf.loc[drop, "is_banjiha"] = False
-    log.info("건축물대장 층별개요: 받은 지번 %d곳 → 반지하 후보 중 지하 주거 확인 %d동, 지하 비주거라 후보에서 뺌 %d동",
-             len(reg), int((gdf["is_banjiha"] & (gdf["reg_basement_res"] == 1).fillna(False)).sum()), int(drop.sum()))
+    bj = gdf["is_banjiha"]
+    log.info("건축물대장 층별개요: 받은 지번 %d곳 → 반지하 후보 %d동 중 지하 주거 %d동 · 지하 비주거로 등록 %d동 · 미확인 %d동",
+             len(reg), int(bj.sum()), int((bj & (gdf["reg_basement_res"] == 1).fillna(False)).sum()),
+             int((bj & (gdf["reg_basement_res"] == 0).fillna(False)).sum()), int((bj & gdf["reg_basement_res"].isna()).sum()))
 
     cent = gdf.geometry.representative_point()
     dem = Dem.build_clip(tuple(gdf.total_bounds), "EPSG:5186")

@@ -303,7 +303,7 @@ function contextBox(d) {
   const c = d.context || {}, fh = c.flood_history || [], reg = c.register, pump = c.pump;
   const regTxt = !reg ? '<span class="muted">아직 받지 않음 (건축HUB 층별개요)</span>'
     : !reg.basement.length ? '대장에 지하층 기록 없음'
-    : `${reg.basement_residential === 1 ? '<b>지하 주거 있음</b>' : reg.basement_residential === 0 ? '지하층 모두 비주거' : ''} · ` +
+    : `${reg.basement_residential === 1 ? '<b>지하 주거로 등록</b>' : reg.basement_residential === 0 ? '<b>지하 비주거로 등록</b> <span class="muted small">(지하실 등이어도 실제 거주가 흔함 — 확인 필요)</span>' : ''} · ` +
       reg.basement.map(f => `${f.dong ? f.dong + ' ' : ''}${f.name} ${f.use}${f.area_m2 ? ` ${Math.round(f.area_m2)}㎡` : ''}`).join(', ');
   return `<dl>
       <dt>과거 침수</dt><dd>${fh.length ? `<b>${fh.length}회</b> — ` + fh.map(h =>

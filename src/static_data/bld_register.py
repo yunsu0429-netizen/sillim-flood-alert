@@ -6,7 +6,8 @@ GIS건물통합정보의 지하층수만으로는 지하층이 사는 곳인지(
 - 받은 결과는 data/processed/bld_register.json 에 지번(PNU)별로 쌓는다 → 중단해도 이어받음, 하루 호출 한도(개발 1만 건) 대비 --limit.
 - 지하 주거 여부: 지하층 용도(주용도·기타용도)에 주거 낱말(주택·다세대·다가구·연립·아파트·원룸·기숙사·오피스텔)이 있으면 주거.
   지하층이 있는데 모두 비주거면 0, 지하층 기록이 없거나 아직 안 받았으면 None(미확인 → 기존 판단 유지).
-- build_static이 이 결과로 반지하 후보를 고친다(지하층이 모두 비주거인 건물은 후보에서 뺌). 판정 서버는 건물 상세에 지하층 용도를 보여 준다.
+- build_static은 결과를 reg_basement_res로 기록만 한다 (대장상 지하실·창고여도 실제로 사는 반지하가 많아 후보에서 빼지 않음).
+  판정 서버는 건물 상세에 지하층 용도와 '실제 거주 확인 필요'를 보여 준다.
 - 인증키: .env DATA_GO_KR_KEY (없으면 KMA_API_KEY — 같은 공공데이터포털 키). 포털에서 이 서비스 '활용신청'이 승인돼야 한다.
 
 실행: .venv\Scripts\python -m src.static_data.bld_register [--limit 3000]
@@ -85,10 +86,11 @@ def run(limit: int | None = None, pause_s: float = 0.05) -> dict:
     if not _key():
         raise RuntimeError("공공데이터포털 인증키가 없습니다 (.env DATA_GO_KR_KEY 또는 KMA_API_KEY)")
     b = gpd.read_parquet(PROCESSED / "buildings_static.parquet")
-    pnus = sorted({p for p in b.loc[b.floors_down >= 1, "pnu"].dropna().astype(str) if len(p) == 19})
+    # 반지하 후보(주거 & 지하층 ≥ 1) 지번만 (하루 호출 한도 안에서 필요한 것부터)
+    pnus = sorted({p for p in b.loc[b["is_banjiha"], "pnu"].dropna().astype(str) if len(p) == 19})
     cache = load_cache()
     todo = [p for p in pnus if p not in cache][:limit]
-    log.info("지하층 있는 건물 지번 %d곳 중 받은 것 %d곳, 이번에 %d곳", len(pnus), len(pnus) - len([p for p in pnus if p not in cache]), len(todo))
+    log.info("반지하 후보 지번 %d곳 중 받은 것 %d곳, 이번에 %d곳", len(pnus), len(pnus) - len([p for p in pnus if p not in cache]), len(todo))
     with httpx.Client(timeout=30) as client:
         for k, pnu in enumerate(todo, 1):
             try:
