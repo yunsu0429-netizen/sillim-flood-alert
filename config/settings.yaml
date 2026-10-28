@@ -181,6 +181,14 @@ scenario:                         # 시나리오 분석 (엔진 2, src/engine/sc
   arrive_eps_m: 0.01              # t_arrive: 문 앞 수심이 이 값 이상
   stair_submergence: true         # 하류 노드가 계단을 잠그면 잠긴 투영면적을 수면 면적에 더함
   record_every_s: 60              # 화면용 노드 수심 기록 간격
+  door_leak:                      # 세대 문틈 누수 (프로젝트 가정): 닫힌 세대 현관문 틈으로 세대 안에 물이 스며듦
+    enabled: true
+    cd: 0.6                       # 유량계수
+    gap_bottom_m: 0.003           # 문 아래 틈 — 철제 현관문(방화문) 기준 중간값 (2026-10-28 결정, 민감도: 2mm면 419-1 막힘 +51.8분, 8mm면 복도 0.29m) (잠긴 오리피스: Q = cd·w·g·√(2g·Δh))
+    gap_side_m: 0.001             # 문 양옆 틈 한 줄 (세로 슬릿 2줄: Q = cd·s·⅔√(2g)·(h_hi^1.5 − h_lo^1.5))
+    door_width_m: 0.9             # 문 폭 기본값
+    unit_area_m2: 25.0            # 세대 바닥면적 기본값 (자료에 unit_area_m2가 없을 때)
+    # 막힘 판정은 문 양쪽 수위차(문 앞 − 세대 안) ≥ 막힘 기준 (세대 안에 물이 차면 문을 미는 힘이 줄어듦)
   barrier:                        # 차수판 설계 1차 (src/engine/barrier_plan.py): 유입구마다 설계 수위 + 여유고보다 높게
     freeboard_m: 0.15             # 여유고 (모델 오차 보완)
     step_m: 0.05                  # 높이 올림 단위 (제품 규격)

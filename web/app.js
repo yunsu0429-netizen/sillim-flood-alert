@@ -784,6 +784,7 @@ function barrierCmpBox({on, off}) {
   const B = (r, k, none) => (!r.scenario_b || !r.scenario_b.nodes ? '-' : r.scenario_b[k] == null ? none
     : `<span class="scen-hit">${tmin(r.scenario_b[k], o)}</span>`);
   const deep = r => { const n = r.scenario_b?.nodes; return n && n.length ? cm(Math.max(...n.map(x => x.max_depth_m || 0))) : '-'; };
+  const unitDeep = r => { const d = r.scenario_b?.doors; return d && d.length ? cm(Math.max(...d.map(x => x.unit_max_depth_m || 0))) : '-'; };
   const tb = r => r.scenario_b?.t_block_min, ta = r => (r.scenario_a?.flooded ? r.scenario_a.t_A_flood_min : null);
   const msg = tb(off) != null && tb(on) == null ? `차수판 덕분에 세대 문이 막히지 않습니다 (없으면 ${clockAt(o, tb(off))} 막힘).`
     : tb(off) != null && tb(on) != null && Math.round(tb(on) - tb(off)) > 0 ? `차수판이 세대 문 막힘을 약 ${Math.round(tb(on) - tb(off))}분 늦춥니다.`
@@ -798,7 +799,8 @@ function barrierCmpBox({on, off}) {
       <tr><td>창·문으로 물이 넘음</td><td>${A(on)}</td><td>${A(off)}</td></tr>
       <tr><td>지하 유입</td><td>${B(on, 't_inflow_min', '없음')}</td><td>${B(off, 't_inflow_min', '없음')}</td></tr>
       <tr><td>세대 문 막힘</td><td>${B(on, 't_block_min', '막히지 않음')}</td><td>${B(off, 't_block_min', '막히지 않음')}</td></tr>
-      <tr><td>실내 최대 수심</td><td>${deep(on)}</td><td>${deep(off)}</td></tr></table>
+      <tr><td>실내 최대 수심</td><td>${deep(on)}</td><td>${deep(off)}</td></tr>
+      ${on.scenario_b?.door_leak ? `<tr><td>세대 안 최대 수심</td><td>${unitDeep(on)}</td><td>${unitDeep(off)}</td></tr>` : ''}</table>
     <div class="muted small">판정 시각 ${o.replace('T', ' ')} 기준 · 시나리오 분석(엔진 2) 결과</div></div>`;
 }
 
@@ -864,7 +866,7 @@ function renderScenBuilding(r, off = null) {
   const opRows = a ? a.openings.map(x => `<tr><td>${x.id}</td><td>${cm(x.sill_elev_m)}</td><td>${x.barrier_installed ? cm(x.barrier_height_m) : '없음'}</td>
     <td>${cm(x.barrier_top_elev_m)}</td><td>${tmin(x.t_A_flood_min, o)}</td></tr>`).join('') : '';
   const doorRows = b && b.doors ? b.doors.map(x => `<tr><td>${x.id} ${x.unit || ''}</td><td>${x.swing}</td><td>${cm(x.block_depth_m)}</td>
-    <td>${tmin(x.t_arrive_min, o)}</td><td>${tmin(x.t_block_min, o)}</td></tr>`).join('') : '';
+    <td>${tmin(x.t_arrive_min, o)}</td><td>${tmin(x.t_block_min, o)}</td>${b.door_leak ? `<td>${cm(x.unit_max_depth_m)}</td>` : ''}</tr>`).join('') : '';
   const nodeRows = b && b.nodes ? b.nodes.map(x => `<tr><td>${x.id}</td><td>${x.name || ''}</td><td>${cm(x.max_depth_m)}</td></tr>`).join('') : '';
   const m = scenMsgs(b);
   $('scenBody').innerHTML = `
@@ -878,13 +880,13 @@ function renderScenBuilding(r, off = null) {
       <table><tr><th>개구부</th><th>하단</th><th>차수판</th><th>윗변</th><th>넘는 시각</th></tr>${opRows}</table></div>` : ''}
     <div class="box"><b>시나리오 B — 지하 유입·문 막힘</b>
       <div class="small">${scenB(b, o)}</div>
-      ${doorRows ? `<table><tr><th>세대 현관문</th><th>열림</th><th>막힘 기준</th><th>문 앞 도달</th><th>막힘</th></tr>${doorRows}</table>` : ''}
+      ${doorRows ? `<table><tr><th>세대 현관문</th><th>열림</th><th>막힘 기준</th><th>문 앞 도달</th><th>막힘</th>${b.door_leak ? '<th>세대 안 최대</th>' : ''}</tr>${doorRows}</table>` : ''}
       ${nodeRows ? `<table><tr><th>노드</th><th>이름</th><th>최대 수심</th></tr>${nodeRows}</table>` : ''}
-      ${b && b.mass ? `<div class="muted small">유입 누계 ${b.mass.inflow_m3}m³ · 저류 ${b.mass.stored_m3}m³</div>` : ''}
+      ${b && b.mass ? `<div class="muted small">유입 누계 ${b.mass.inflow_m3}m³ · 저류 ${b.mass.stored_m3}m³${b.door_leak ? ` (그중 세대 안 ${b.mass.in_units_m3}m³)` : ''}</div>` : ''}
       ${m ? `<ul class="reasons small">${m}</ul>` : ''}
       ${b && b.record ? '<canvas id="scenChart" height="160"></canvas>' : ''}</div>
     <div class="muted small" style="margin-top:6px">유입식 Q = 1.59·B·H^1.65, 수심 h = V/As (日 국토교통성 2002 지하공간 침수대책 가이드라인).
-      문 막힘 기준 바깥여닫이 26cm · 안여닫이 47cm · 미상 26cm. 세대 현관문은 닫힘, 공동현관문은 열림, 배수는 무시한다고 가정합니다.</div>`;
+      문 막힘 기준 바깥여닫이 26cm · 안여닫이 47cm · 미상 26cm (문 앞과 세대 안 수위차). 세대 현관문은 닫혀 있되 문틈으로 물이 스며들고(세대 25㎡ 가정), 공동현관문은 열림, 배수는 무시한다고 가정합니다.</div>`;
   $('scenBack').onclick = () => openScenario();
   if (b && b.record && window.Chart) {
     const T = b.record.t_min;

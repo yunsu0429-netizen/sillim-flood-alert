@@ -6,6 +6,7 @@ from src.engine import scenario_b as sb
 from src.engine.scenario_data import parse_building
 
 CFG = load_params()["scenario"]
+NOLEAK = CFG | {"door_leak": {"enabled": False}}       # 손계산·역류 검증은 세대 문 완전 밀폐(누수 없음) 가정
 
 
 def bld(nodes, links, doors):
@@ -25,7 +26,7 @@ def test_hand_calculation_example():
             [{"id": "L01", "type": "유입구", "from": "GROUND", "to": "N01", "width_m": 1.0, "crest_elev_m": 0.05}],
             [{"id": "D01", "node": "N01", "swing": "바깥여닫이"}])
     t, h = ramp(12)
-    r = sb.simulate(b, t, h, CFG | {"dt_s": 0.01})
+    r = sb.simulate(b, t, h, NOLEAK | {"dt_s": 0.01})
     assert r["t_inflow_min"] == pytest.approx(2.50, abs=0.05)
     assert r["t_arrive_min"] == pytest.approx(4.11, abs=0.05)
     assert r["t_block_min"] == pytest.approx(8.00, abs=0.05)
@@ -98,7 +99,7 @@ def test_water_never_returns_to_ground():
             [{"id": "L01", "type": "유입구", "from": "GROUND", "to": "N01", "width_m": 1.0, "crest_elev_m": 0.0}],
             [{"id": "D01", "node": "N01"}])
     t = np.array([0, 10, 20, 60.0])
-    r = sb.simulate(b, t, np.array([0, 0.2, 0.0, 0.0]), CFG)
+    r = sb.simulate(b, t, np.array([0, 0.2, 0.0, 0.0]), NOLEAK)
     n = r["nodes"][0]
     assert n["final_depth_m"] > 0 and n["final_depth_m"] == pytest.approx(n["max_depth_m"], abs=1e-6)
 
@@ -125,3 +126,32 @@ def test_direct_rain_reaches_downstream_node():
     r = sb.simulate(b, t, np.zeros(len(t)), CFG, rain_mm_per_10min=np.full(len(t), 100 / 6))   # 시간당 100mm
     assert r["mass"]["inflow_m3"] == pytest.approx(0.4, rel=0.02)    # 0.1 m/h × 4 m² × 1 h
     assert r["t_inflow_min"] is None and r["nodes"][0]["final_depth_m"] > 0
+
+
+def leak_building(unit_area=20.0):
+    return bld([{"id": "N01", "floor_elev_m": -1.5, "area_effective_m2": 10.0}],
+               [{"id": "L01", "type": "유입구", "from": "GROUND", "to": "N01", "width_m": 1.0, "crest_elev_m": 0.05}],
+               [{"id": "D01", "node": "N01", "swing": "바깥여닫이", "unit_area_m2": unit_area}])
+
+
+def test_door_leak_fills_unit_and_delays_block():
+    """문틈 누수: 세대 안에 물이 차고(질량 보존), 문 앞 수위 상승이 느려져 막힘이 늦어진다."""
+    t, h = ramp(40, 0.01)
+    on = sb.simulate(leak_building(), t, h, CFG)
+    off = sb.simulate(leak_building(), t, h, NOLEAK)
+    d_on, d_off = on["doors"][0], off["doors"][0]
+    assert on["door_leak"] and not off["door_leak"]
+    assert d_on["unit_max_depth_m"] > 0 and d_on["t_unit_wet_min"] is not None
+    assert d_off["unit_max_depth_m"] == 0 and d_off["t_unit_wet_min"] is None
+    assert on["mass"]["stored_m3"] == pytest.approx(on["mass"]["inflow_m3"], rel=1e-3)
+    assert on["mass"]["in_units_m3"] > 0
+    assert d_on["t_block_min"] is None or d_on["t_block_min"] > d_off["t_block_min"]
+    assert on["nodes"][0]["max_depth_m"] < off["nodes"][0]["max_depth_m"]
+
+
+def test_door_leak_equalizes_after_inflow_stops():
+    """물이 그만 들어오면 문 앞과 세대 안 수위가 같아진다 (오래 두면)."""
+    t = np.array([0, 5, 10, 400.0])
+    r = sb.simulate(leak_building(5.0), t, np.array([0, 0.3, 0.0, 0.0]), CFG)
+    front, unit = r["nodes"][0]["final_depth_m"], r["record"]["unit_depth_m"]["D01"][-1]
+    assert front > 0 and unit == pytest.approx(front, abs=0.01)

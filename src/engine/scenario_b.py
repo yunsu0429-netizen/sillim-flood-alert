@@ -7,8 +7,12 @@
   계단       저장 0인 연결 — 넘은 물은 같은 단계에 하류 노드로. 하류 노드가 계단을 잠그면 잠긴 투영면적을 수면 면적에 더함
   노드 수심  V(d) = As·d + Σ A_st·(d²/2H_st  또는  d − H_st/2),  h = V/As 의 일반형 (G-4)
   직접 강우  Q = i·A_노출 (계단에 떨어진 비는 하류 노드로)
-  출력       t_inflow(유입구 H>0) · t_arrive(문 앞 ≥ ε) · t_block(문 앞 ≥ 막힘 기준, 바깥여닫이 0.26 / 안여닫이 0.47 / 미상 0.26)
-  세대 현관문은 항상 닫힘(세대 안은 마름), 공동현관문·노드 사이 일반 문은 항상 열림. 시각은 엔진 1과 같은 원점(분).
+  문틈 누수  닫힌 세대 현관문 아래 틈(잠긴 오리피스 cd·w·g·√(2gΔh)) + 양옆 틈(세로 슬릿 2줄 cd·s·⅔√(2g)·(h_hi^1.5−h_lo^1.5))으로
+             세대 안(바닥 = 문 앞 노드 바닥, 면적 unit_area_m2)에 물이 스며듦 → 문 앞 노드 수위 상승이 느려짐 (프로젝트 가정, door_leak)
+  출력       t_inflow(유입구 H>0) · t_arrive(문 앞 ≥ ε) · t_block(문 양쪽 수위차 ≥ 막힘 기준, 바깥여닫이 0.26 / 안여닫이 0.47 / 미상 0.26)
+             · 세대 안 수심 (t_unit_wet = 세대 안 ≥ ε)
+  세대 현관문은 항상 닫힘, 공동현관문·노드 사이 일반 문은 항상 열림. 시각은 엔진 1과 같은 원점(분).
+  door_leak.enabled = false면 예전처럼 세대 안은 마름(문 앞 수심 ≥ 막힘 기준이면 막힘).
 """
 import math
 
@@ -86,8 +90,15 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
     d = np.zeros(N)
     vol_in = 0.0
     t_inflow = None
-    door_t = {r.id: {"arrive": None, "block": None} for r in b.doors}
-    rec_t, rec_d = [], []
+    door_t = {r.id: {"arrive": None, "block": None, "wet": None} for r in b.doors}
+    lk = cfg.get("door_leak") or {}
+    leak = bool(lk.get("enabled", False))
+    g2 = math.sqrt(2 * 9.81)
+    dw = [k_of.get(r.node) for r in b.doors]                      # 문 앞 노드 번호 (없으면 None)
+    ua = np.array([r.unit_area_m2 or float(lk.get("unit_area_m2", 25.0)) for r in b.doors], dtype=float)
+    Vu = np.zeros(len(b.doors))                                    # 세대 안 물 부피
+    du = np.zeros(len(b.doors))
+    rec_t, rec_d, rec_u = [], [], []
     t0 = t[0] if t_start_min is None else t_start_min * 60.0
     tend = t[-1]
     cur, next_rec = t0, t0
@@ -106,7 +117,7 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
         step = min(dt, tend - cur)
         hg = h_at(cur)
         ri = i_at(cur + step / 2)
-        if V.sum() == 0 and hg <= min_inlet and ri == 0:          # 마른 상태: 다음 관측 시각까지 건너뜀
+        if V.sum() == 0 and Vu.sum() == 0 and hg <= min_inlet and ri == 0:   # 마른 상태: 다음 관측 시각까지 건너뜀
             j = int(np.searchsorted(t, cur, side="right"))
             nxt = t[j] if j < len(t) else tend
             if h_at(nxt) <= min_inlet:
@@ -114,6 +125,7 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
                     while next_rec <= nxt:
                         rec_t.append(next_rec)
                         rec_d.append(d.copy())
+                        rec_u.append(du.copy())
                         next_rec += rec_every
                 cur = nxt
                 continue
@@ -146,6 +158,23 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
                 floor_d = max(0.0, min(crests) - z[k]) if crests else 0.0
                 avail = max(0.0, V[k] - stage[k].volume(floor_d))
                 scale[k] = min(1.0, avail / out_req[k])
+        dVu = np.zeros(len(b.doors))
+        if leak:                                                   # 세대 문틈: 문 앞 수심 d ↔ 세대 안 수심 du (같은 바닥 높이)
+            cd, gb, gs = float(lk.get("cd", 0.6)), float(lk.get("gap_bottom_m", 0.008)), float(lk.get("gap_side_m", 0.003))
+            w = float(lk.get("door_width_m", 0.9))
+            for j, k in enumerate(dw):
+                if k is None or abs(d[k] - du[j]) < 1e-6:
+                    continue
+                hi_, lo_ = max(d[k], du[j]), min(d[k], du[j])
+                q = (cd * w * gb * g2 * math.sqrt(hi_ - lo_) + 2 * cd * gs * (2 / 3) * g2 * (hi_ ** 1.5 - lo_ ** 1.5)) * step
+                if d[k] > du[j]:                                   # 문 앞 → 세대 안 (한 단계에 수위차의 절반 넘게 옮기지 않음)
+                    q = min(q, (d[k] - du[j]) * ua[j] / 2, max(0.0, V[k] - out_req[k]))
+                    dV[k] -= q
+                    dVu[j] += q
+                else:                                              # 세대 안이 더 높으면 다시 빠져나옴
+                    q = min(q, (du[j] - d[k]) * ua[j] / 2)
+                    dV[k] += q
+                    dVu[j] -= q
         for src, dst, q in flows:
             q = q if src is None else q * scale[src]
             if src is None:
@@ -156,24 +185,31 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
         dV += ri * rain_area * step
         vol_in += float((ri * rain_area * step).sum())
         V = np.maximum(0.0, V + dV)
+        Vu = np.maximum(0.0, Vu + dVu)
         d = np.array([stage[k].depth(V[k]) for k in range(N)])
+        du = Vu / ua
         cur += step
-        for r in b.doors:
+        for j, r in enumerate(b.doors):
             if r.node not in k_of:
                 continue
             dd = d[k_of[r.node]]
             if door_t[r.id]["arrive"] is None and dd >= eps:
                 door_t[r.id]["arrive"] = cur
-            if door_t[r.id]["block"] is None and dd >= r.block_m:
+            if door_t[r.id]["block"] is None and dd - du[j] >= r.block_m:   # 문 양쪽 수위차 (누수 없으면 du = 0)
                 door_t[r.id]["block"] = cur
+            if door_t[r.id]["wet"] is None and du[j] >= eps:
+                door_t[r.id]["wet"] = cur
         while next_rec <= cur:
             rec_t.append(next_rec)
             rec_d.append(d.copy())
+            rec_u.append(du.copy())
             next_rec += rec_every
 
     m = lambda s: None if s is None else round(float(s) / 60.0, 2)
     doors = [{"id": r.id, "unit": r.unit, "node": r.node, "swing": r.swing, "block_depth_m": r.block_m,
-              "t_arrive_min": m(door_t[r.id]["arrive"]), "t_block_min": m(door_t[r.id]["block"])} for r in b.doors]
+              "t_arrive_min": m(door_t[r.id]["arrive"]), "t_block_min": m(door_t[r.id]["block"]),
+              "t_unit_wet_min": m(door_t[r.id]["wet"]), "unit_area_m2": float(ua[j]),
+              "unit_max_depth_m": round(float(max([x[j] for x in rec_u] + [du[j]])), 3)} for j, r in enumerate(b.doors)]
     blocked = [x for x in doors if x["t_block_min"] is not None]
     arrived = [x for x in doors if x["t_arrive_min"] is not None]
     first = min(blocked, key=lambda x: x["t_block_min"]) if blocked else None
@@ -186,5 +222,8 @@ def simulate(b: Building, times_min, h_ext_m, cfg: dict, rain_mm_per_10min=None,
             "nodes": [{"id": i, "name": nodes[i].name, "max_depth_m": round(float(max([x[k] for x in rec_d] + [d[k]])), 3),
                        "final_depth_m": round(float(d[k]), 3)} for k, i in enumerate(order)],
             "record": {"t_min": [round(s / 60.0, 2) for s in rec_t],
-                       "depth_m": {i: [round(float(x[k]), 3) for x in rec_d] for k, i in enumerate(order)}},
-            "mass": {"inflow_m3": round(float(vol_in), 4), "stored_m3": round(float(V.sum()), 4)}}
+                       "depth_m": {i: [round(float(x[k]), 3) for x in rec_d] for k, i in enumerate(order)},
+                       "unit_depth_m": {r.id: [round(float(x[j]), 3) for x in rec_u] for j, r in enumerate(b.doors)}},
+            "door_leak": leak,
+            "mass": {"inflow_m3": round(float(vol_in), 4), "stored_m3": round(float(V.sum() + Vu.sum()), 4),
+                     "in_units_m3": round(float(Vu.sum()), 4)}}

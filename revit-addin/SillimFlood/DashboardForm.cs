@@ -184,6 +184,7 @@ sealed class WebResult
     public double[] HT = Array.Empty<double>(), HD = Array.Empty<double>();          // 바깥 수심 (분, m)
     public double[] RT = Array.Empty<double>();                                    // 노드 기록 시각 (분)
     public Dictionary<string, double[]> ND = new();                                // 노드별 수심 (m)
+    public Dictionary<string, double[]> UD = new();                                // 세대 안 수심 (m, 문틈 누수 — 문 ID별)
     public JsonElement Raw;
 
     /// <summary>이 결과에서 쓴 차수판 높이 (group = "links" | "openings"). 서버가 안 주면 null.</summary>
@@ -204,6 +205,8 @@ sealed class WebResult
         {
             w.RT = Arr(rec.GetProperty("t_min"));
             foreach (var p in rec.GetProperty("depth_m").EnumerateObject()) w.ND[p.Name] = Arr(p.Value);
+            if (rec.TryGetProperty("unit_depth_m", out var ud) && ud.ValueKind == JsonValueKind.Object)
+                foreach (var p in ud.EnumerateObject()) w.UD[p.Name] = Arr(p.Value);
         }
         return w;
     }
@@ -219,6 +222,7 @@ sealed class WebResult
     static double Num(double v) => double.IsNaN(v) ? 0 : v;
     public double Outside(double t) => At(HT, HD, t);
     public double Node(string id, double t) => ND.TryGetValue(id, out var d) ? At(RT, d, t) : 0;
+    public double Unit(string doorId, double t) => UD.TryGetValue(doorId, out var d) ? At(RT, d, t) : 0;
     public string Clock(double t) => Origin == default ? $"{t:+0;-0}분" : Origin.AddMinutes(t).ToString("HH:mm");
     public (double T, double D) Peak()
     {
@@ -1334,7 +1338,8 @@ public sealed class DashboardForm : WinForms.Form
                 {
                     var q = nd[i];
                     double blk = double.IsNaN(F(q, "block_depth_m")) ? 0.26 : F(q, "block_depth_m");
-                    bool blocked = d >= blk;
+                    double du = _w?.Unit((string?)q["id"] ?? "", _t) ?? 0;          // 세대 안 (문틈 누수)
+                    bool blocked = d - du >= blk;                                     // 서버와 같게: 문 앞과 세대 안 수위차
                     float dw = 12, dx = x + nw * (i + 1) / (nd.Count + 1) - dw / 2;
                     var rr = new Drawing.RectangleF(dx, Yc(fz + 2.05), dw, Y(fz) - Yc(fz + 2.05));
                     using (var db = new Drawing.SolidBrush(Drawing.Color.FromArgb(blocked ? 90 : 35, Theme.Danger))) g.FillRectangle(db, rr);
@@ -1344,6 +1349,9 @@ public sealed class DashboardForm : WinForms.Form
                     using var idB = new Drawing.SolidBrush(Theme.Danger);
                     Center(g, (string?)q["id"] ?? "", f8, idB, dx + dw / 2, rr.Y - 14);
                     if (blocked) Center(g, "막힘", f9b, idB, dx + dw / 2, rr.Y - 29);
+                    if (du > 0.005)
+                        using (var ub = new Drawing.SolidBrush(Drawing.Color.FromArgb(20, 80, 180)))
+                            Center(g, $"세대 안 {du * 100:0}cm", f8, ub, dx + dw / 2, Y(fz) - 14);
                 }
                 // 이름 · 표고 · 수심
                 Center(g, $"{id} {(string?)n["name"]}", f9b, text, x + nw / 2, Y(fz) + 12);

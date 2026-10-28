@@ -148,12 +148,13 @@
     const web = st.scen, b = web?.scenario_b, lv = {};
     const hOut = web?.h_ext ? Math.max(0, interp(web.h_ext.t_min, web.h_ext.depth_m, t)) : 0;
     const floor = Object.fromEntries((st.model.scenario_b?.nodes || b?.nodes || []).map(n => [n.id, n.floor_elev_m]));
-    const depth = {};
+    const depth = {}, unit = {};
     for (const [id, ys] of Object.entries(b?.record?.depth_m || {})) {
       depth[id] = Math.max(0, interp(b.record.t_min, ys, t));
       if (depth[id] > 0.005 && floor[id] != null) lv[id] = floor[id] + depth[id];
     }
-    return {lv, hOut, depth};
+    for (const [id, ys] of Object.entries(b?.record?.unit_depth_m || {})) unit[id] = Math.max(0, interp(b.record.t_min, ys, t));   // 세대 안 (문틈 누수)
+    return {lv, hOut, depth, unit};
   }
 
   function levelOf(e, lv) {
@@ -239,7 +240,7 @@
     dropWater();
     const web = st.scen, b = web?.scenario_b;
     if (!web || !b?.record) { $('rvClock').classList.add('hidden'); return; }
-    const {lv, hOut, depth} = levels(t);
+    const {lv, hOut, depth, unit} = levels(t);
     if (st.showWater) {
       for (const e of st.model.elements) {
         if (!e.v || !['floor', 'ramp', 'stair'].includes(e.kind)) continue;
@@ -261,7 +262,9 @@
       <dt>바깥 (건물 앞)</dt><dd>${cm(hOut)}</dd>
       ${nodes.map(n => `<dt>${esc(n.id)} ${esc(n.name || '')}</dt><dd>${cm(depth[n.id] || 0)}</dd>`).join('')}
       ${(b.doors || []).map(d => `<dt>${esc(d.id)} ${esc(d.unit || '')}</dt><dd>${d.t_block_min != null && t >= d.t_block_min
-        ? '<b class="scen-hit">막힘</b>' : d.t_arrive_min != null && t >= d.t_arrive_min ? '물 도달' : '안전'}</dd>`).join('')}</dl>`;
+        ? '<b class="scen-hit">막힘</b>' : d.t_arrive_min != null && t >= d.t_arrive_min ? '물 도달' : '안전'}` +
+        `${b.door_leak && (unit[d.id] || 0) >= 0.005 ? ` · 세대 안 ${cm(unit[d.id])}` : ''}</dd>`).join('')}</dl>
+      ${b.door_leak ? '<div class="muted small">세대 안 = 닫힌 현관문 틈으로 스며든 물 (문 막힘은 문 앞과 세대 안 수위차로 판정)</div>' : ''}`;
     $('rvT').value = String(t);
   }
 

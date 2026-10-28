@@ -79,6 +79,7 @@ class Door:
     node: str                                        # 문 앞(물이 차는 쪽) 노드
     swing: str = "미상"
     block_depth_m: float | None = None               # 없으면 열림 방향 기준값
+    unit_area_m2: float | None = None                # 세대 바닥면적 (문틈 누수로 차는 공간). 없으면 설정 기본값
 
     @property
     def block_m(self) -> float:
@@ -178,7 +179,8 @@ def parse_building(gid: str, d: dict) -> Building:
             E.append(f"{w}: swing은 {'/'.join(SWINGS)} 중 하나 ({sw!r})")
             sw = "미상"
         bd = _num(r, "block_depth_m", E, w, required=False, minimum=0)
-        b.doors.append(Door(str(r.get("id")), r.get("unit", ""), str(r.get("node")), sw, bd))
+        ua = _num(r, "unit_area_m2", E, w, required=False, minimum=0)
+        b.doors.append(Door(str(r.get("id")), r.get("unit", ""), str(r.get("node")), sw, bd, ua))
         if sw == "미상":
             W.append(f"{w}: 열림 방향 미상 → 0.26m 적용, 확인 필요")
     _check_graph(b)
