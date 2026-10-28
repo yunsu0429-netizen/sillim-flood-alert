@@ -3,6 +3,8 @@
 실행: .venv\\Scripts\\python -m src.static_data.build_static [--buildings shp|vworld] [--dem-dir 폴더]
   --buildings vworld : 브이월드 API로 최신 건물정보를 받아 갱신 (VWORLD_API_KEY 필요)
   --dem-dir 폴더     : 5m DEM 도엽 또는 수치지형도 등고선 폴더 (.env DEM_DIR과 같음)
+  --dem-fill-dir 폴더: 등고선이 덮지 않는 칸을 채울 래스터 폴더 (예: data/raw/dem30)
+  예) --dem-dir data/raw/dem5m --dem-fill-dir data/raw/dem30   (수치지도 1:5000 등고선 → 5m 격자)
 """
 import argparse
 import json
@@ -80,9 +82,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--buildings", choices=["merged", "vworld", "shp"], default=settings.building_source)
     ap.add_argument("--dem-dir", default=None)
+    ap.add_argument("--dem-fill-dir", default=None)
     args = ap.parse_args()
     if args.dem_dir is not None:
         settings.dem_dir = args.dem_dir
+    if args.dem_fill_dir is not None:
+        settings.dem_fill_dir = args.dem_fill_dir
     p = load_params()
     prev = _previous()
     today = datetime.now().strftime("%Y-%m-%d")

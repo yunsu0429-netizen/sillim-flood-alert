@@ -1,4 +1,4 @@
-"""DEM → Mapbox terrain-RGB 타일 (deck.gl TerrainLayer용). 90m DEM을 쌍선형으로 재투영."""
+"""DEM → Mapbox terrain-RGB 타일 (deck.gl TerrainLayer용). 정적 자료의 지형 격자(dem_sillim.tif, 현재 5m)를 쌍선형으로 재투영."""
 import io
 import math
 from functools import lru_cache

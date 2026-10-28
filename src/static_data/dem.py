@@ -4,7 +4,9 @@
 - 기본: 국토지리정보원 공개 DEM 37612 도엽 (EPSG:5179, 90m) — settings.dem_path
 - DEM_DIR 지정 시: 그 폴더의 자료 (5m급, 또는 Copernicus 30m 같은 경위도 래스터 → 건물 좌표계로 변환)
   - 래스터(.tif/.tiff/.img) 여러 도엽 → 이어 붙임
-  - 수치지형도 등고선·표고점(.shp/.gpkg/.dxf) → 선형 보간(TIN)으로 격자 생성
+  - 수치지형도 등고선·표고점(.shp/.gpkg/.dxf) → 선형 보간(TIN)으로 5m 격자 생성.
+    DXF(국토지리정보원 수치지도 v1.0)는 레이어 코드로 등고선(F001x)·표고점(F0027217)만 골라 3D 좌표의 Z를 높이로 쓰고,
+    좌표계가 없으면 dem_vector_crs(EPSG:5186)로 본다. 도엽이 덮지 않는 칸은 dem_fill_dir 래스터(예: 30m)로 채운다.
 값은 쌍선형 보간으로 뽑고, 결과에 해상도를 함께 기록한다.
 """
 import logging
@@ -103,39 +105,66 @@ class Dem:
     @classmethod
     def _from_contours(cls, paths, bounds, bounds_crs, margin_m, res=5.0):
         """등고선 정점·표고점 → 5m 격자 선형 보간 (scipy griddata, Delaunay TIN)."""
-        import geopandas as gpd
+        import warnings
+
+        import pyogrio
+        import shapely
+        from pyproj import CRS, Transformer
         from scipy.interpolate import griddata
+        prefixes = tuple(x.strip() for x in settings.dem_vector_layers.split(",") if x.strip())
         pts, vals, crs = [], [], None
         for p in paths:
-            g = gpd.read_file(p)
-            crs = crs or g.crs
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                g = pyogrio.read_dataframe(p)
             if g.crs is None:
-                raise ValueError(f"{p.name} 좌표계 정보 없음 — .prj 파일 확인 필요")
+                log.warning("%s 좌표계 정보 없음 → %s 로 봄", p.name, settings.dem_vector_crs)
+                g = g.set_crs(settings.dem_vector_crs)
+            crs = crs or g.crs
             g = g.to_crs(crs)
+            if "Layer" in g.columns and prefixes:      # DXF: 등고선·표고점 레이어만 (건물·도로 등은 Z=0이라 섞이면 안 됨)
+                g = g[g["Layer"].astype(str).str.startswith(prefixes)]
+            g = g[g.geometry.notna() & ~g.geometry.is_empty]
             field = next((f for f in HEIGHT_FIELDS if f in g.columns), None)
-            log.info("등고선 파일 %s: %d개 객체, 필드=%s, 높이 필드=%s", p.name, len(g), list(g.columns), field)
-            for geom, h in zip(g.geometry, g[field] if field else [None] * len(g)):
-                if geom is None or geom.is_empty:
-                    continue
-                coords = [c for part in getattr(geom, "geoms", [geom]) for c in
-                          (part.coords if hasattr(part, "coords") else part.exterior.coords)]
-                for c in coords:
-                    z = h if h is not None else (c[2] if len(c) > 2 else None)  # 필드 없으면 3D 좌표의 Z (DXF)
-                    if z is None:
-                        continue
-                    pts.append(c[:2])
-                    vals.append(float(z))
+            n0 = len(pts)
+            if field:                                    # SHP·GPKG: 높이 필드
+                for geom, h in zip(g.geometry, g[field]):
+                    xy = shapely.get_coordinates(geom)
+                    pts.extend(xy.tolist())
+                    vals.extend([float(h)] * len(xy))
+            else:                                        # DXF: 3D 좌표의 Z
+                xyz = shapely.get_coordinates(g.geometry, include_z=True)
+                xyz = xyz[np.isfinite(xyz[:, 2]) & (xyz[:, 2] > 0)]      # Z=0은 높이 없는 객체
+                pts.extend(xyz[:, :2].tolist())
+                vals.extend(xyz[:, 2].tolist())
+            log.info("등고선 파일 %s: 객체 %d개, 높이 정점 %d개 (높이 필드=%s)", p.name, len(g), len(pts) - n0, field or "Z")
         if not pts:
-            raise ValueError("등고선에서 높이 값을 찾지 못함 — 높이 필드명을 HEIGHT_FIELDS에 추가 필요")
-        from pyproj import Transformer
+            raise ValueError("등고선에서 높이 값을 찾지 못함 — 레이어(dem_vector_layers)·높이 필드(HEIGHT_FIELDS) 확인 필요")
+        crs = CRS.from_user_input(crs)
         x0, y0, x1, y1 = Transformer.from_crs(bounds_crs, crs, always_xy=True).transform_bounds(*bounds)
         x0, y0, x1, y1 = x0 - margin_m, y0 - margin_m, x1 + margin_m, y1 + margin_m
         xs = np.arange(x0 + res / 2, x1, res)
         ys = np.arange(y1 - res / 2, y0, -res)
         gx, gy = np.meshgrid(xs, ys)
-        pts, vals = np.asarray(pts), np.asarray(vals)
-        log.info("등고선 정점 %d개 → %d x %d 격자 보간", len(pts), len(xs), len(ys))
-        grid = griddata(pts, vals, (gx, gy), method="linear")
+        P = np.column_stack([np.asarray(pts), np.asarray(vals)]).round(3)
+        P = P[np.unique(P[:, :2], axis=0, return_index=True)[1]]      # 도엽 경계에서 겹친 같은 위치 정점은 하나만
+        log.info("등고선 정점 %d개 → %d x %d 격자 보간", len(P), len(xs), len(ys))
+        grid = griddata(P[:, :2], P[:, 2], (gx, gy), method="linear")
+        miss = np.isnan(grid)
+        if miss.any() and settings.dem_fill_dir:          # 도엽 밖(관악구 밖 여유 범위)은 래스터로 채움 — 겹치는 칸의 중앙 차이만큼 높이를 맞춤
+            fill_dir = Path(settings.dem_fill_dir)
+            fill_dir = fill_dir if fill_dir.is_absolute() else ROOT / fill_dir
+            fb = cls._from_rasters(sorted(p for p in fill_dir.rglob("*") if p.suffix.lower() in RASTER_EXT),
+                                   bounds, bounds_crs, margin_m + 300)
+            t = Transformer.from_crs(crs, fb.crs, always_xy=True)
+            ok = ~miss
+            step = max(1, int(ok.sum() // 200000))
+            ox, oy = t.transform(gx[ok][::step], gy[ok][::step])
+            bias = float(np.nanmedian(fb.sample(fb.arr, ox, oy) - grid[ok][::step]))
+            fx, fy = t.transform(gx[miss], gy[miss])
+            grid[miss] = fb.sample(fb.arr, fx, fy) - bias
+            log.info("등고선 밖 %d칸(%.0f%%)을 %s(%.0f m)로 채움 (높이 차 %.2f m 보정)", int(miss.sum()),
+                     100 * miss.mean(), fill_dir.name, fb.res, bias)
         return cls(grid, from_origin(x0, y1, res, res), crs, None)
 
     def save(self, path: Path):

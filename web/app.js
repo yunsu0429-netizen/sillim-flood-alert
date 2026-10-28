@@ -390,7 +390,7 @@ async function loadDetail(bid) {
     <dl>
       <dt>용도</dt><dd>${d.use || '-'} · ${d.structure || ''}</dd>
       <dt>층수</dt><dd>지상 ${d.floors_up}층 · 지하 ${d.floors_down}층</dd>
-      <dt>지반고(DEM)</dt><dd>${d.gl_m ?? '-'} m <span class="muted small">(90m DEM 보간)</span></dd>
+      <dt>지반고</dt><dd>${d.gl_m ?? '-'} m <span class="muted small">(수치지도 등고선 5m 격자 보간)</span></dd>
       <dt>주변 대비</dt><dd>${d.rel_elev_m ?? '-'} m</dd>
       <dt>사용승인</dt><dd>${d.approved || '-'}</dd>
     </dl>
