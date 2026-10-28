@@ -3,7 +3,8 @@ using Autodesk.Revit.UI;
 
 namespace SillimFlood;
 
-/// <summary>리본: [침수위험] 탭 → [웹 동기화] 패널 → 가져오기 / 내보내기 (방향별로 버튼을 나눠 문제가 어느 쪽인지 바로 구분). 아이콘은 Icons.cs.</summary>
+/// <summary>리본: [침수위험] 탭 → [웹 동기화] 패널 → 가져오기 / 내보내기 (방향별로 버튼을 나눠 문제가 어느 쪽인지 바로 구분). 아이콘은 Icons.cs.
+/// 창·문은 Revit 기본 창·문 도구로 외곽 벽에 놓는다 (PlaceOpeningCommand는 리본에서 뺐음).</summary>
 public class App : IExternalApplication
 {
     public const string TabName = "침수위험";
@@ -20,10 +21,6 @@ public class App : IExternalApplication
             {
                 ToolTip = "교환 파일(src.revit.sync export)의 건물 외곽 벽과 창·출입구(벽에 호스트된 창·문 패밀리)를 이 프로젝트에 만듭니다. 같은 웹_ID의 이전 결과는 먼저 지웁니다.",
             }.With(Icons.Import));
-            panel.AddItem(new PushButtonData("SF_PlaceOpening", "창·문\n배치", asm.Location, typeof(PlaceOpeningCommand).FullName)
-            {
-                ToolTip = "크기·문턱 높이(지면 기준)·차수판을 고른 뒤 가져온 건물의 외곽 벽을 누르는 곳마다 창·출입문을 놓습니다. 내보내면 웹의 개구부(지표수 입구) 자료가 됩니다. 다른 창·문 패밀리를 외곽 벽에 놓아도 됩니다.",
-            }.With(Icons.PlaceOpening));
             panel.AddItem(new PushButtonData("SF_Export", "내보내기\n(Revit→웹)", asm.Location, typeof(ExportCommand).FullName)
             {
                 ToolTip = "웹_ID가 있는 요소의 현재 속성·위치와 모델 형상을 판정 서버로 바로 보내 웹 판정과 웹 3D 뷰어에 반영합니다 (파일 저장 없음, 사본은 %APPDATA%\\SillimFlood\\exports).",
