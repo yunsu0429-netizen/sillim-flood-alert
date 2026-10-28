@@ -14,16 +14,16 @@
         "nodes": [
           {
             "id": "N01",
-            "name": "현관홀",
-            "floor_elev_m": 0.6,
-            "area_effective_m2": 2.542,
+            "name": "현관 홀",
+            "floor_elev_m": 0.95,
+            "area_effective_m2": 2.639,
             "area_rain_exposed_m2": 0
           },
           {
             "id": "N02",
-            "name": "반지하 복도/실",
-            "floor_elev_m": -1.1,
-            "area_effective_m2": 10.178,
+            "name": "반지하 복도",
+            "floor_elev_m": -1.6,
+            "area_effective_m2": 9.445,
             "area_rain_exposed_m2": 0
           }
         ],
@@ -33,20 +33,21 @@
             "type": "유입구",
             "from": "GROUND",
             "to": "N01",
-            "width_m": 1.1,
-            "crest_elev_m": 0.6,
-            "inlet_door": "없음"
+            "width_m": 1.05,
+            "crest_elev_m": 0.95,
+            "inlet_door": "없음",
+            "barrier_m": 0.2
           },
           {
             "id": "L02",
             "type": "계단",
             "from": "N01",
             "to": "N02",
-            "width_m": 1.2,
-            "crest_elev_m": 0.6,
-            "top_elev_m": 0.6,
-            "bottom_elev_m": -1.1,
-            "plan_area_m2": 2.959,
+            "width_m": 1.151,
+            "crest_elev_m": 0.95,
+            "top_elev_m": 0.95,
+            "bottom_elev_m": -1.6,
+            "plan_area_m2": 4.255,
             "area_rain_exposed_m2": 0
           }
         ],
@@ -55,8 +56,8 @@
             "id": "D01",
             "unit": "B01호",
             "node": "N02",
-            "swing": "바깥여닫이",
-            "block_depth_m": 0.26
+            "swing": "안여닫이",
+            "block_depth_m": 0.47
           },
           {
             "id": "D02",
@@ -64,13 +65,6 @@
             "node": "N02",
             "swing": "안여닫이",
             "block_depth_m": 0.47
-          },
-          {
-            "id": "D03",
-            "unit": "B03호",
-            "node": "N02",
-            "swing": "바깥여닫이",
-            "block_depth_m": 0.26
           }
         ]
       },

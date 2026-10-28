@@ -3,7 +3,7 @@
   "buildings": {
     "1983193398804417340300000000": {
       "jibun": "419-1",
-      "source": "Revit 내보내기 2026-10-27T22:54:40 (Revit에서 바로)",
+      "source": "Revit 내보내기 2026-10-28T14:32:00 (Revit에서 바로)",
       "nodes": [
         {
           "id": "stair",
@@ -50,7 +50,7 @@
           "entry": "surface",
           "sill_m": 0.3,
           "width_m": 1.2,
-          "barrier_m": 0.8,
+          "barrier_m": 0.85,
           "assumed": [],
           "position": {
             "x": 4.675,
@@ -64,7 +64,7 @@
           "entry": "surface",
           "sill_m": 0.3,
           "width_m": 1.2,
-          "barrier_m": 0.8,
+          "barrier_m": 0.85,
           "assumed": [],
           "position": {
             "x": -4.339,
@@ -83,6 +83,19 @@
           "position": {
             "x": 5.311,
             "y": -2.183
+          }
+        },
+        {
+          "id": "window4",
+          "kind": "창문",
+          "next": "unit",
+          "entry": "surface",
+          "sill_m": 0.4,
+          "width_m": 1.2,
+          "assumed": [],
+          "position": {
+            "x": 1.114,
+            "y": 7.961
           }
         }
       ],
