@@ -119,109 +119,179 @@ def live_refresh(live, lock, max_age_min=10):
     return live.snap
 
 
-# ---------------------------------------------------------------- 화면
+# ---------------------------------------------------------------- 화면 부품
+HEX = ["#2e9e5b", "#f2c230", "#f07c1e", "#d6312b"]
+ACTIONS = {
+    "낮음": ["지금은 특별히 할 일이 없습니다. 비 예보가 있으면 이 화면과 재난문자를 확인하세요."],
+    "주의": ["물막이판·모래주머니가 어디 있는지 확인하세요.", "귀중품과 전기제품을 바닥에서 높은 곳으로 옮기세요.",
+             "창문 앞·출입구 배수구가 막혀 있지 않은지 살피세요."],
+    "경고": ["물막이판(차수판)을 설치하세요.", "대피할 곳(지상층·이웃집·주민센터)과 길을 정해 두세요.",
+             "두꺼비집(차단기) 위치를 확인하고, 물이 들어오면 내리세요."],
+    "위험": ["바로 지상층이나 높은 곳으로 대피하세요.", "물이 문 앞까지 차면 문이 안 열릴 수 있습니다. 망설이지 말고 나가세요.",
+             "갇히면 119에 전화하세요."],
+}
+
+
+def badge(grade, big=False):
+    color = HEX[GRADE_KO.index(grade)] if grade in GRADE_KO else "#9a9a9a"
+    size = "1.35rem" if big else "0.85rem"
+    return (f"<span style='background:{color};color:white;border-radius:6px;padding:2px 10px;"
+            f"font-weight:700;font-size:{size}'>{grade}</span>")
+
+
+def legend(n_vul):
+    chips = " ".join(f"<span style='display:inline-block;width:10px;height:10px;border-radius:2px;background:{c};"
+                     f"margin:0 4px 0 10px'></span>{g}" for g, c in zip(GRADE_KO, HEX))
+    st.markdown(f"<div style='font-size:0.85rem'>{chips}"
+                "<span style='display:inline-block;width:10px;height:10px;border-radius:2px;background:#b4b6ba;"
+                "margin:0 4px 0 10px'></span>반지하 후보 아님"
+                "<span style='display:inline-block;width:12px;height:12px;border:2px solid #7b2cbf;"
+                f"margin:0 4px 0 14px'></span>평상시 취약 {n_vul:,}동</div>", unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------- 사이드바: 무엇을 볼지
 live, replay, lock = runtimes(KEY_SIG)     # 키가 새로 생기면 엔진을 다시 만든다
 B = buildings()
-st.title("신림동 반지하 침수 위험")
-st.caption("관악구 신림동 반지하 후보 11,523동 · 침수위험지수 v0.3 (서울 침수흔적도 보정 + 자치구 침수예보 결합). "
-           "참고 지표이며 침수 확률이 아닙니다. 공식 재난문자를 우선하세요.")
-if VERCEL_URL:
-    st.markdown(f"3D 지도 웹 버전: [{VERCEL_URL}]({VERCEL_URL})")
-
-mode = st.sidebar.radio("화면", ["실시간 강우", "2022-08-08 사례"], index=0)
-if mode == "실시간 강우":
+sb = st.sidebar
+sb.header("보는 자료")
+mode = sb.radio("시점", ["지금 (실시간 강우)", "2022-08-08 집중호우 다시 보기"], index=0, label_visibility="collapsed")
+if mode.startswith("지금"):
     rt, snap = live, live_refresh(live, lock)
-    st.sidebar.write(f"판정 {snap.t:%m/%d %H:%M} · 10분마다 갱신" + ("" if all(KEY_SIG) else " · 인증키 없음(샘플 자료)"))
+    sb.caption(f"판정 {snap.t:%m/%d %H:%M} · 10분마다 갱신" + ("" if all(KEY_SIG) else " · 인증키 없음(샘플 자료)"))
     if getattr(live, "mirror_at", None):
-        st.sidebar.caption(f"자료: GitHub Actions 수집분 ({live.mirror_at[11:16]}) — 한국 공공 API가 이 서버의 직접 요청을 막아 대신 사용")
-    if st.sidebar.button("지금 다시 판정"):
+        sb.caption(f"자료: GitHub Actions 수집분 ({live.mirror_at[11:16]}) — 한국 공공 API가 이 서버의 직접 요청을 막아 대신 사용")
+    if sb.button("지금 다시 판정", width="stretch"):
         live.stale = True
         st.rerun()
 else:
     rt = replay
     times = [t.strftime("%H:%M") for t in replay.times]
-    pick = st.sidebar.select_slider("재생 시각 (2022-08-08~09)", options=times, value="20:40")
+    pick = sb.select_slider("재생 시각 (2022-08-08~09)", options=times, value="20:40")
     snap = replay.snaps[times.index(pick)]
+    sb.caption("2022년 8월 8일 밤 신림동 반지하 인명 피해가 난 집중호우를 10분 단위로 다시 판정합니다.")
+if VERCEL_URL:
+    sb.markdown(f"[3D 지도 웹 버전 열기]({VERCEL_URL})")
+sb.caption("참고 지표이며 침수 확률이 아닙니다. 공식 재난문자를 우선하세요.")
 
 eng = rt.engine
 rf = snap.ctx.rain[0]
-counts = eng.counts(snap.grades)
-c = st.columns(6)
-c[0].metric("판정 시각", f"{snap.t:%H:%M}")
-c[1].metric("60분 강우", "-" if rf is None else f"{rf['P60']:.0f} mm")
-for i, k in enumerate(["주의", "경고", "위험"]):
-    c[2 + i].metric(k, f"{counts[k]:,}동")
-g = snap.ctx.gate
-c[5].metric("관악구 기준", "자료 없음" if g is None else ("충족" if g[0] else "미충족"))
-
-# 3D 지도
 grades = snap.grades
+_c = eng.counts(grades)
+gc = [_c["데이터 없음"], _c["낮음"], _c["주의"], _c["경고"], _c["위험"]]     # 판정 불가·낮음·주의·경고·위험
+g = snap.ctx.gate
+
+# ---------------------------------------------------------------- 1. 제목과 지금 상황 한 줄
+st.title("신림동 반지하 침수 위험")
+when = f"{snap.t:%m월 %d일 %H:%M}" + (" (2022-08-08 재생)" if rt is replay else " 현재")
+rain = "" if rf is None else f" 최근 60분 강우 {rf['P60']:.0f}mm."
+worst = next((k for k, n in zip(["위험", "경고", "주의"], [gc[4], gc[3], gc[2]]) if n), None)
+if worst:
+    (st.error if worst == "위험" else st.warning)(
+        f"**{when}** — 신림동 반지하 후보 11,523동 중 **위험 {gc[4]:,} · 경고 {gc[3]:,} · 주의 {gc[2]:,}동**.{rain} "
+        "오른쪽에서 우리 집 지번을 넣거나 지도에서 건물을 눌러 확인하세요.")
+else:
+    st.success(f"**{when}** — 신림동 반지하 후보가 모두 '낮음'입니다.{rain} 지금은 침수 걱정이 크지 않습니다.")
+
+c = st.columns(5)
+c[0].metric("위험", f"{gc[4]:,}동", help="지금 대피가 필요한 수준")
+c[1].metric("경고", f"{gc[3]:,}동", help="차수판 설치·대피 준비")
+c[2].metric("주의", f"{gc[2]:,}동", help="비가 오고 물이 고이기 시작")
+c[3].metric("최근 60분 강우", "-" if rf is None else f"{rf['P60']:.0f} mm")
+c[4].metric("관악구 침수예보 기준", "자료 없음" if g is None else ("넘음" if g[0] else "안 넘음"),
+            help="관악구 강우량계가 서울시 침수예보 기준을 넘어야 '경고' 이상이 나옵니다.")
+
+# ---------------------------------------------------------------- 2. 지도 (왼쪽) + 우리 집 (오른쪽)
+vul = eng.vulnerable
+left, right = st.columns([3, 2], gap="medium")
+with right:
+    st.subheader("우리 집 찾기")
+    q = st.text_input("신림동 지번", value="419-1", placeholder="예: 419-1",
+                      help="지번만 넣으세요. 지도에서 건물을 눌러도 됩니다.").strip().replace("신림동", "").strip()
+
 rows = []
 for b in B["buildings"]:
     gr = int(grades[b["id"]]) if b["b"] else -2
     col = (COLORS[gr] if gr >= 0 else NONE) + [220] if b["b"] else [180, 182, 186, 90]
-    rows.append({"polygon": b["p"], "h": b["h"] + (b.get("bd") or 0), "color": col, "jibun": b["j"],
+    rows.append({"polygon": b["p"], "h": b["h"] + (b.get("bd") or 0), "color": col, "jibun": b["j"], "bid": b["id"],
                  "grade": GRADE_KO[gr] if gr >= 0 else ("데이터 없음" if gr == -1 else "반지하 아님")})
 w, s_, e, n = B["meta"]["bounds"]
-layer = pdk.Layer("PolygonLayer", rows, get_polygon="polygon", get_elevation="h", get_fill_color="color",
+layer = pdk.Layer("PolygonLayer", rows, id="bld", get_polygon="polygon", get_elevation="h", get_fill_color="color",
                   extruded=True, pickable=True, auto_highlight=True)
-vul = eng.vulnerable
-outline = [{"path": [[x, y, b["h"] + (b.get("bd") or 0) + 0.5] for x, y in b["p"] + b["p"][:1]]}
-           for b in B["buildings"] if b["b"] and vul[b["id"]]]
-vlayer = pdk.Layer("PathLayer", outline, get_path="path", get_color=[123, 44, 191, 230], get_width=2.5,
-                   width_units="pixels", width_min_pixels=1.5)
-view = pdk.ViewState(longitude=(w + e) / 2, latitude=(s_ + n) / 2, zoom=14, pitch=50, bearing=-20)
-st.pydeck_chart(pdk.Deck(layers=[layer, vlayer], initial_view_state=view, map_style="light",
-                         tooltip={"text": "신림동 {jibun}\n{grade}"}), height=560)
-st.caption("색: 초록 낮음 · 노랑 주의 · 주황 경고 · 빨강 위험 · 회색 반지하 후보 아님. 주의 이상은 비(60분 3mm 이상)나 물이 있을 때만, "
-           "경고 이상은 관악구 강우량계가 서울시 침수예보 기준을 넘었을 때만. "
-           f"보라 테두리 = 평상시 취약 건물 {int(vul.sum()):,}동 (과거 침수·저지대·침수예상도 기준 상위 10%, 등급과 별개).")
 
-left, right = st.columns([1, 1])
+
+# 평상시 취약 건물: 보라색 3D 윤곽선 (PathLayer로 그리면 이 지도에서 선이 화면 전체로 번져 와이어프레임으로 그림)
+vrows = [{"polygon": b["p"], "h": b["h"] + (b.get("bd") or 0) + 0.3} for b in B["buildings"] if b["b"] and vul[b["id"]]]
+vlayer = pdk.Layer("PolygonLayer", vrows, id="vul", get_polygon="polygon", get_elevation="h", extruded=True,
+                   filled=False, wireframe=True, get_line_color=[123, 44, 191, 255], pickable=False)
+view = pdk.ViewState(longitude=(w + e) / 2, latitude=(s_ + n) / 2, zoom=14, pitch=45, bearing=-20)
 with left:
-    st.subheader("위험 상위 건물")
-    order = np.argsort(-np.nan_to_num(snap.scores, nan=-1))[:15]
-    st.dataframe(pd.DataFrame([{"지번": eng.static.iloc[b].jibun, "점수": round(float(snap.scores[b])),
-                                "등급": GRADE_KO[int(snap.grades[b])] if snap.grades[b] >= 0 else "-",
-                                "개구부 유입": "유입 중" if snap.t_flood[b] == 0 else (f"{snap.t_flood[b]}분 뒤" if snap.t_flood[b] > 0 else "-")}
-                               for b in order if not np.isnan(snap.scores[b])]), hide_index=True, width="stretch")
-    st.subheader("강우 (10분, mm)")
-    series = [(t, v) for t, v in rt.series if t <= snap.t][-36:]
-    st.bar_chart(pd.DataFrame({"mm": [v for _, v in series]}, index=[t.strftime("%H:%M") for t, _ in series]))
+    legend(int(vul.sum()))
+    ev = st.pydeck_chart(pdk.Deck(layers=[layer, vlayer], initial_view_state=view, map_style="light",
+                                  tooltip={"text": "신림동 {jibun}\n{grade}"}),
+                         on_select="rerun", selection_mode="single-object", height=560, key=f"map-{q}")
+    st.caption("건물을 누르면 오른쪽에 그 건물의 판정이 나옵니다. 마우스 오른쪽 버튼(또는 Ctrl)으로 끌면 지도를 기울이거나 돌릴 수 있습니다.")
+
+sel = ((getattr(ev, "selection", None) or {}).get("objects") or {}).get("bld") or []
+if sel:
+    q = sel[0]["jibun"]
 with right:
-    st.subheader("건물 조회")
-    q = st.text_input("신림동 지번 (예: 419-1)", value="419-1").strip().replace("신림동", "").strip()
     hit = eng.static[eng.static.jibun == q]
+    if sel:
+        st.caption(f"지도에서 고른 건물: 신림동 {q}")
     if not len(hit):
-        st.info("해당 지번이 없습니다.")
+        st.info("해당 지번이 없습니다. 신림동 지번(예: 419-1)을 넣거나 지도에서 건물을 누르세요.")
     else:
         bid = int(hit.iloc[0].bid)
         r = eng.static.iloc[bid]
         if not r.is_banjiha:
-            st.write("반지하 후보가 아닙니다 (지하층 없음 또는 비주거).")
+            st.markdown(f"**서울특별시 관악구 신림동 {q}**")
+            st.info("반지하 후보가 아닙니다 (지하층 없음 또는 비주거).")
         else:
             d = eng.detail(snap, bid)
             gr = int(snap.grades[bid])
-            st.markdown(f"**서울특별시 관악구 신림동 {q}** · {r.use_name} · 지상 {int(r.floors_up)}층 지하 {int(r.floors_down)}층")
+            gname = GRADE_KO[gr] if gr >= 0 else "판정 불가"
             sc = d["score"][0]
-            st.markdown(f"### {GRADE_KO[gr] if gr >= 0 else '판정 불가'}" + (f" {sc:.0f}점" if sc is not None else ""))
-            st.dataframe(pd.DataFrame({"시점": ["지금"] + [f"+{h}분" for h in d["horizons"][1:]],
+            st.markdown(f"**서울특별시 관악구 신림동 {q}**  \n{r.use_name} · 지상 {int(r.floors_up)}층 지하 {int(r.floors_down)}층")
+            st.markdown(badge(gname, big=True) + (f"&nbsp; <span style='color:#555'>점수 {sc:.0f}</span>" if sc is not None else ""),
+                        unsafe_allow_html=True)
+            st.markdown("**지금 할 일**")
+            for a in ACTIONS.get(gname, ["자료가 모자라 판정하지 못했습니다. 재난문자를 확인하세요."]):
+                st.markdown(f"- {a}")
+            st.markdown("**앞으로 60분**")
+            st.dataframe(pd.DataFrame({"시점": ["지금"] + [f"{h}분 뒤" for h in d["horizons"][1:]],
                                        "등급": [GRADE_KO[v] if v >= 0 else "-" for v in d["level"]],
-                                       "물깊이(cm)": [None if v is None else round(v * 100) for v in d["depth"]]}).T,
+                                       "물 깊이(cm)": [None if v is None else round(v * 100) for v in d["depth"]]}).set_index("시점").T,
                          width="stretch")
-            st.markdown("**판정 근거**")
-            for line in eng.reasons(snap, bid):
-                st.markdown(f"- {line}")
+            with st.expander("이렇게 판정한 이유", expanded=gr >= 1):
+                for line in eng.reasons(snap, bid):
+                    st.markdown(f"- {line}")
             if rt is replay:
                 from src.alerts import detector
                 k = replay.snaps.index(snap)
                 tl = detector.timeline(replay.snaps[:k + 1], bid, replay.p)
                 if tl:
-                    st.markdown("**알림 타임라인 (재생, 실제 발송 없음)**")
-                    for a in tl:
-                        st.markdown(f"- {a['t'][11:16]} " + (f"사전경보: {a['minutes']}분 뒤 {GRADE_KO[a['level']]} 예상"
-                                                             if a["kind"] == "pre" else f"현재 경보: {GRADE_KO[a['level']]}"))
+                    with st.expander("알림 타임라인 (재생, 실제 발송 없음)"):
+                        for a in tl:
+                            st.markdown(f"- {a['t'][11:16]} " + (f"사전경보: {a['minutes']}분 뒤 {GRADE_KO[a['level']]} 예상"
+                                                                 if a["kind"] == "pre" else f"현재 경보: {GRADE_KO[a['level']]}"))
 
-st.divider()
-st.caption("자료: 서울 열린데이터광장(강우량·하수관로 수위·침수흔적도·침수예상도), 기상청 초단기예보·AWS, 국토교통부 GIS건물통합정보, "
-           "국토지리정보원 DEM · 배경지도 © CARTO, OpenStreetMap contributors")
+# ---------------------------------------------------------------- 3. 더 보기
+t1, t2, t3 = st.tabs(["위험 상위 건물", "강우 추이", "판정 방법과 자료 출처"])
+with t1:
+    order = np.argsort(-np.nan_to_num(snap.scores, nan=-1))[:15]
+    st.dataframe(pd.DataFrame([{"지번": eng.static.iloc[b].jibun, "등급": GRADE_KO[int(snap.grades[b])] if snap.grades[b] >= 0 else "-",
+                                "점수": round(float(snap.scores[b])),
+                                "개구부 유입": "유입 중" if snap.t_flood[b] == 0 else (f"{snap.t_flood[b]}분 뒤" if snap.t_flood[b] > 0 else "-")}
+                               for b in order if not np.isnan(snap.scores[b])]), hide_index=True, width="stretch")
+    st.caption("지번을 오른쪽 '우리 집 찾기'에 넣으면 자세한 판정을 볼 수 있습니다.")
+with t2:
+    series = [(t, v) for t, v in rt.series if t <= snap.t][-36:]
+    st.bar_chart(pd.DataFrame({"10분 강우 (mm)": [v for _, v in series]}, index=[t.strftime("%H:%M") for t, _ in series]), height=260)
+    st.caption("관악구 강우량계 10분 강우, 최근 6시간")
+with t3:
+    st.markdown("- 대상: 관악구 신림동 반지하 후보 11,523동\n"
+                "- 침수위험지수 v0.3: 지형·하수관 수위·강우·개구부(창문·출입구) 높이로 계산하고, 서울 침수흔적도로 보정한 뒤 자치구 침수예보 기준과 결합\n"
+                "- '주의' 이상은 비(60분 3mm 이상)나 물이 있을 때만, '경고' 이상은 관악구 강우량계가 서울시 침수예보 기준을 넘었을 때만 나옵니다.\n"
+                f"- 보라 테두리: 평상시 취약 건물 {int(vul.sum()):,}동 (과거 침수·저지대·침수예상도 기준 상위 10%, 등급과 별개)")
+    st.caption("자료: 서울 열린데이터광장(강우량·하수관로 수위·침수흔적도·침수예상도), 기상청 초단기예보·AWS, 국토교통부 GIS건물통합정보, "
+               "국토지리정보원 DEM · 배경지도 © CARTO, OpenStreetMap contributors")
