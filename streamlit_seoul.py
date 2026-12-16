@@ -22,7 +22,6 @@ for k in KEYS:
             os.environ[k] = str(st.secrets[k])
     except Exception:                       # secrets.toml이 없으면 (로컬 실행) .env 사용
         pass
-os.environ["ANTHROPIC_API_KEY"] = ""        # 공개 앱: LLM 호출 안 함
 
 import logging  # noqa: E402
 import threading  # noqa: E402
@@ -80,8 +79,6 @@ def runtime():
     from src.seoul.live import Live
     A.E = Engine()
     A.L = Live(A.E)
-    for k in EVENTS:
-        A.EV[k] = A.E.replay(k)
     if HAS_LIVE:
         A.L.cycle()                          # 첫 화면부터 현재 판정이 보이게 한 번은 바로 계산
 
@@ -95,6 +92,27 @@ def runtime():
 
 A, _lock = runtime()
 S = A.E.S
+
+
+@st.cache_resource(show_spinner="과거 호우 판정 결과를 읽는 중…")
+def load_event(k):                           # 과거 호우는 고를 때만 메모리에 올린다
+    A.EV[k] = A.E.replay(k)
+    return True
+
+
+def rain_now():
+    """서울시 강우량계 최근 1시간 강우 (Live가 받아 둔 10분 자료)."""
+    from datetime import timedelta
+    rain = dict(A.L.rain)
+    if not rain:
+        return None
+    last = max(t for _, t in rain)
+    tot = {}
+    for (name, t), v in rain.items():
+        if t > last - timedelta(hours=1):
+            tot[name] = tot.get(name, 0.0) + v
+    wet = sorted(((v, n) for n, v in tot.items() if v > 0), reverse=True)
+    return {"last": last, "n": len(tot), "wet": wet}
 
 
 @st.cache_data
@@ -131,11 +149,21 @@ if mode == "live":
                f"강우량계 {st_.get('gauges', 0)}곳 · 기상청 예보 {st_.get('forecast', 0)}개 구 (이후 60분은 예보 강우로 계산)")
     for e in st_.get("errors") or []:
         sb.warning(e)
+    r = rain_now()
+    if r:
+        top = ", ".join(f"{n} {v:.1f}mm" for v, n in r["wet"][:3])
+        msg = (f"**현재 강우** (서울시 강우량계 {r['n']}곳, {r['last'] - __import__('datetime').timedelta(minutes=10):%H:%M}까지 최근 1시간): "
+               + (f"비가 온 곳 **{len(r['wet'])}곳**, 많은 곳 {top}" if r["wet"] else "비가 온 강우량계 없음"))
+        if r["wet"] and r["wet"][0][0] < 3:
+            msg += ("  \n1시간 강우가 3mm 미만이고 하수관이 차지 않았으며 건물 앞 물이 문턱을 넘지 않으면 '낮음'으로 판정합니다 (판정 규칙 5). "
+                    "비가 오고 있어도 이 조건이면 '낮음'으로 나옵니다.")
+        st.info(msg)
     if sb.button("지금 다시 계산"):
         with st.spinner("서울시·기상청 자료를 다시 받는 중…"):
             A.L.cycle()
         st.rerun()
 else:
+    load_event(mode)
     o = A.EV[mode]
     sb.caption(EVENTS[mode]["note"])
 times = o["times"]
