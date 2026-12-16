@@ -1,0 +1,205 @@
+"""Streamlit Community Cloud용 서울 전역 반지하 침수 위험 화면 (src/seoul 판정 엔진을 그대로 부른다).
+
+- 과거 호우 2건(2022-08-08, 2025-08-13): 미리 계산한 결과(GitHub Release 자료)를 내려받아 보여 준다.
+- 실시간: Secrets에 SEOUL_OPEN_API_KEY·KMA_API_KEY가 있으면 10분마다 다시 판정 (앱이 깨어 있는 동안).
+- 클릭 설명은 공개 앱이라 LLM을 부르지 않고 코드가 정한 기본 문장만 쓴다 (API 요금 없음).
+인증키는 Streamlit 화면의 Secrets에만 넣는다. 저장소에는 키가 없다.
+"""
+import os
+import time
+from pathlib import Path
+
+os.environ["TZ"] = "Asia/Seoul"            # 서울시·기상청 자료는 한국 시간
+if hasattr(time, "tzset"):
+    time.tzset()
+
+import streamlit as st  # noqa: E402
+
+KEYS = ("SEOUL_OPEN_API_KEY", "KMA_API_KEY", "NAVER_MAP_CLIENT_ID", "NAVER_MAP_CLIENT_SECRET")
+for k in KEYS:
+    try:
+        if k in st.secrets:
+            os.environ[k] = str(st.secrets[k])
+    except Exception:                       # secrets.toml이 없으면 (로컬 실행) .env 사용
+        pass
+os.environ["ANTHROPIC_API_KEY"] = ""        # 공개 앱: LLM 호출 안 함
+
+import logging  # noqa: E402
+import threading  # noqa: E402
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import pydeck as pdk  # noqa: E402
+
+logging.getLogger("httpx").setLevel(logging.WARNING)    # 요청 주소에 인증키가 들어 있어 기록하지 않음
+
+from src.config import DATA, settings  # noqa: E402
+
+for k in KEYS:
+    if os.environ.get(k):
+        setattr(settings, k.lower(), os.environ[k])
+HAS_LIVE = bool(os.environ.get("SEOUL_OPEN_API_KEY") and os.environ.get("KMA_API_KEY"))
+
+RELEASE = "https://github.com/yunsu0429-netizen/sillim-flood-alert/releases/download/seoul-data-v1/"
+FILES = ("static.npz", "hotspots.json", "ev_20220808.npz", "ev_20250813.npz")
+OUT = DATA / "seoul_web"
+GRADE = ["낮음", "주의", "경고", "위험"]
+COLORS = [[46, 158, 91], [242, 194, 48], [240, 124, 30], [214, 49, 43]]
+NONE = [154, 154, 154]
+
+st.set_page_config(page_title="서울 반지하 침수 위험", page_icon="🌧️", layout="wide")
+
+
+# ---------------------------------------------------------------- 자료·엔진 (프로세스당 한 번)
+def _download():
+    import httpx
+    OUT.mkdir(parents=True, exist_ok=True)
+    for f in FILES:
+        p = OUT / f
+        if p.exists() and p.stat().st_size > 0:
+            continue
+        tmp = p.with_suffix(p.suffix + ".part")
+        with httpx.stream("GET", RELEASE + f, follow_redirects=True, timeout=300) as r:
+            r.raise_for_status()
+            with open(tmp, "wb") as fh:
+                for chunk in r.iter_bytes(1 << 20):
+                    fh.write(chunk)
+        tmp.replace(p)
+    later = time.time() + 60                 # 계산 결과 저장본을 입력 자료보다 새것으로 (다시 계산하지 않게)
+    for f in FILES:
+        if f.startswith("ev_"):
+            os.utime(OUT / f, (later, later))
+
+
+@st.cache_resource(show_spinner="판정 자료를 내려받고 엔진을 준비하는 중입니다 (처음 한 번, 1~2분)…")
+def runtime():
+    _download()
+    from src.seoul import app as A
+    from src.seoul.engine import EVENTS, Engine
+    from src.seoul.live import Live
+    A.E = Engine()
+    A.L = Live(A.E)
+    for k in EVENTS:
+        A.EV[k] = A.E.replay(k)
+    if HAS_LIVE:
+        A.L.start()
+    return A, threading.Lock()
+
+
+A, _lock = runtime()
+S = A.E.S
+
+
+@st.cache_data
+def points():
+    return pd.DataFrame({"i": np.arange(S.n), "name": "반지하 후보", "lng": S.lng.astype(float).round(6), "lat": S.lat.astype(float).round(6), "gu": S.gu})
+
+
+@st.cache_data
+def spots():
+    return pd.DataFrame([{"i": j, "name": s["name"], "kind": s["kind"], "gu": s["gu"], "lng": s["lng"], "lat": s["lat"]}
+                         for j, s in enumerate(S.spots)])
+
+
+# ---------------------------------------------------------------- 화면
+st.title("서울 반지하 침수 위험")
+st.caption(f"서울 25개 구 반지하 후보 {S.n:,}동과 위험 지대 {len(S.spots)}곳 · 판정 v0.3 (침수흔적도 보정 + 자치구 침수예보 결합). "
+           "참고 지표이며 침수 확률이 아닙니다. 공식 재난문자를 우선하세요.")
+
+from src.seoul.engine import EVENTS  # noqa: E402
+
+opts = {k: e["name"] for k, e in EVENTS.items()}
+if HAS_LIVE:
+    opts["live"] = "실시간"
+sb = st.sidebar
+mode = sb.selectbox("보는 자료", list(opts), format_func=opts.get)
+if mode == "live":
+    o = A.L.snap
+    if o is None:
+        st.info(f"실시간 판정을 준비하고 있습니다 ({A.L.status.get('state')}). 잠시 뒤 새로고침하세요.")
+        st.stop()
+    sb.caption(f"갱신 {A.L.status.get('updated') or '-'} · 10분마다")
+    for e in A.L.status.get("errors") or []:
+        sb.warning(e)
+else:
+    o = A.EV[mode]
+    sb.caption(EVENTS[mode]["note"])
+times = o["times"]
+default = next((i for i, t in enumerate(times) if t.strftime("%H:%M") == "21:00"), len(times) - 1) if mode != "live" else 0
+step = sb.select_slider("시각", options=list(range(len(times))), value=default, format_func=lambda i: times[i].strftime("%m월 %d일 %H:%M"))
+
+gus = ["서울 전체"] + list(S.gu_names)
+gu = sb.selectbox("자치구", gus)
+only = sb.checkbox("주의 이상만 표시", value=True)
+show_spot = sb.checkbox("위험 지대 표시", value=True)
+
+lv = o["level"][step]
+cnt = np.bincount(lv + 1, minlength=5)
+c = st.columns(5)
+for j, (lab, n) in enumerate(zip(["위험", "경고", "주의", "낮음", "판정 불가"], [cnt[4], cnt[3], cnt[2], cnt[1], cnt[0]])):
+    c[j].metric(lab, f"{n:,}동")
+
+P = points().copy()
+P["level"] = lv
+col = np.array([NONE] + COLORS, dtype=np.uint8)[lv + 1]
+P["r"], P["g"], P["b"] = col[:, 0], col[:, 1], col[:, 2]
+P["grade"] = np.array(["판정 불가"] + GRADE)[lv + 1]
+if only:
+    P = P[P.level >= 1]
+if gu != "서울 전체":
+    P = P[P.gu == gu]
+    m = S.gu == gu
+    view = pdk.ViewState(longitude=float(np.median(S.lng[m])), latitude=float(np.median(S.lat[m])), zoom=12.3)
+else:
+    view = pdk.ViewState(longitude=126.98, latitude=37.55, zoom=10.3)
+
+layers = [pdk.Layer("ScatterplotLayer", P[["i", "lng", "lat", "r", "g", "b", "grade", "gu"]], id="bld", get_position="[lng, lat]",
+                    get_fill_color="[r, g, b, 200]", get_radius=14, radius_min_pixels=1.2, radius_max_pixels=6, pickable=True)]
+if show_spot:
+    D = spots().copy()
+    sl = o["spot_level"][step]
+    sc = np.array([NONE] + COLORS, dtype=np.uint8)[sl + 1]
+    D["r"], D["g"], D["b"] = sc[:, 0], sc[:, 1], sc[:, 2]
+    D["grade"] = np.array(["판정 불가"] + GRADE)[sl + 1]
+    layers.append(pdk.Layer("ScatterplotLayer", D, id="spot", get_position="[lng, lat]", get_fill_color="[r, g, b, 235]",
+                            get_line_color=[41, 59, 70], line_width_min_pixels=2, stroked=True, get_radius=120,
+                            radius_min_pixels=6, radius_max_pixels=14, pickable=True))
+tip = {"html": "<b>{gu}</b> {name}<br/>등급: <b>{grade}</b>", "style": {"fontSize": "13px"}}
+ev = st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=view, map_style="light", tooltip=tip),
+                     on_select="rerun", selection_mode="single-object", height=620, key="map")
+
+# ---------------------------------------------------------------- 클릭한 곳
+sel = (getattr(ev, "selection", None) or {}).get("objects") or {}
+kind, idx = None, None
+if sel.get("spot"):
+    kind, idx = "spot", int(sel["spot"][0]["i"])
+elif sel.get("bld"):
+    kind, idx = "building", int(sel["bld"][0]["i"])
+if kind is None:
+    st.info("지도에서 건물(점)이나 위험 지대(테두리 있는 원)를 누르면 판정 근거와 행동 요령이 나옵니다.")
+    st.stop()
+
+from src.seoul import llm  # noqa: E402
+
+with _lock:
+    facts, d = A._place(kind, mode, step, idx)
+x = llm.fallback(facts)
+st.subheader(f"{d['title']} — {d['grade']}")
+a, b = st.columns([3, 2])
+with a:
+    st.markdown(f"**{x['summary']}**")
+    for r in x["reasons"]:
+        st.markdown(f"- {r}")
+    st.markdown("**행동 요령**")
+    for r in x["actions"]:
+        st.markdown(f"- {r}")
+    st.caption(x["caution"] + f" · 신뢰도 {d['confidence']}: {d['confidence_note']}")
+    s = d["series"]
+    df = pd.DataFrame({"시각": pd.to_datetime(times), "계산 수심 (cm)": s["depth_cm"], "1시간 강우 (mm)": s["rain60"]}).set_index("시각")
+    st.line_chart(df, height=220)
+with b:
+    rows = [(facts["labels"][k], v) for k, v in facts["values"].items() if k != "place"]
+    rows += list(d["info"].items())
+    if d["sewer"]["station"]:
+        rows.append(("가까운 하수관 수위계", f"{d['sewer']['station']} ({d['sewer']['dist_m']}m)"))
+    st.dataframe(pd.DataFrame(rows, columns=["항목", "값"]), hide_index=True, use_container_width=True)

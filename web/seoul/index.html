@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>서울 침수 위험</title>
+<link rel="stylesheet" href="style.css?v=1">
+<script src="https://unpkg.com/deck.gl@9.1.14/dist.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+</head>
+<body>
+<div id="map" aria-label="서울 침수 위험 지도"></div>
+<aside id="left">
+  <h1>서울 침수 위험</h1>
+  <p class="sub">반지하 후보 <b id="n">–</b>동 · 위험 지대 <b id="ns">–</b>곳</p>
+  <form id="sf"><input id="q" placeholder="주소 또는 강남역" aria-label="주소 검색" autocomplete="off"><button>검색</button></form>
+  <div id="sr"></div>
+  <label class="fl">보는 자료 <select id="mode"></select></label>
+  <div id="tm"><button id="play" type="button">재생</button><input type="range" id="step" min="0" max="0" value="0" aria-label="시각"></div>
+  <p id="time">불러오는 중</p>
+  <p id="note" class="sub"></p>
+  <div id="cnt"></div>
+  <div class="chk">
+    <label><input type="checkbox" id="showB" checked> 반지하</label>
+    <label><input type="checkbox" id="showS" checked> 위험 지대</label>
+    <label><input type="checkbox" id="hideLow"> 주의 이상만</label>
+  </div>
+  <div class="tabs"><button type="button" id="tS" class="on">위험 지대</button><button type="button" id="tG">자치구</button></div>
+  <div id="list"></div>
+</aside>
+<section id="panel" hidden aria-live="polite">
+  <button id="close" type="button" aria-label="닫기">✕</button>
+  <p id="pk" class="sub"></p>
+  <h2 id="pt"></h2>
+  <p><span id="pg" class="grade"></span> <span id="pc" class="sub"></span></p>
+  <div id="ai">
+    <div class="aih"><b>AI 설명</b> <span id="as" class="sub"></span></div>
+    <p id="asum"></p><ul id="ars"></ul><b class="lab" id="al">지금 할 일</b><ul id="aac"></ul><p id="aca" class="sub"></p>
+  </div>
+  <div id="vals"></div>
+  <div class="ch"><canvas id="chart"></canvas></div>
+  <dl id="info"></dl>
+  <p class="sub">숫자와 등급은 판정 엔진이 계산하고, AI는 문장만 씁니다. 공식 경보가 아니며 통제와 대피는 관계 기관 안내를 우선하세요.</p>
+</section>
+<div id="msg" role="status" hidden></div>
+<div id="attr">© OpenStreetMap contributors</div>
+<script src="app.js?v=5"></script>
+</body>
+</html>
