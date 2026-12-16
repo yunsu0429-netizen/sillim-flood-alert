@@ -115,6 +115,58 @@ def rain_now():
     return {"last": last, "n": len(tot), "wet": wet}
 
 
+OSM_UA = "sillim-flood-alert/1.0 (+https://github.com/yunsu0429-netizen/sillim-flood-alert)"
+_osm_lock = threading.Lock()
+_osm_last = [0.0]
+
+
+def _osm(q):
+    """OpenStreetMap Nominatim (인증키 없음, 초당 1회 이하로만 부름). 도로명 주소·장소명은 잘 찾고 지번은 동 단위까지."""
+    import httpx
+    with _osm_lock:
+        time.sleep(max(0.0, 1.1 - (time.time() - _osm_last[0])))
+        r = httpx.get("https://nominatim.openstreetmap.org/search", timeout=10,
+                      params={"q": q, "format": "jsonv2", "limit": 5, "countrycodes": "kr",
+                              "viewbox": "126.76,37.70,127.19,37.42", "bounded": 1},
+                      headers={"User-Agent": OSM_UA, "Accept-Language": "ko"})
+        _osm_last[0] = time.time()
+    r.raise_for_status()
+    out = []
+    for h in r.json():
+        parts = [p.strip() for p in h["display_name"].split(",")]
+        parts = [p for p in parts if p != "대한민국" and not (p.isdigit() and len(p) == 5)]     # 나라·우편번호 빼기
+        out.append({"name": " ".join(reversed(parts)), "lng": float(h["lon"]), "lat": float(h["lat"])})
+    return out
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False, max_entries=500)     # 메모리에만 둠 (저장하지 않음)
+def geocode(q):
+    """주소·장소 검색. 네이버 키가 있으면 네이버, 없거나 실패하면 OpenStreetMap. 위험 지대 이름도 함께 찾음."""
+    out = [{"name": f"[위험 지대] {s['name']}", "lng": s["lng"], "lat": s["lat"], "spot": j}
+           for j, s in enumerate(S.spots) if q.replace(" ", "") in s["name"].replace(" ", "")][:3]
+    from src.geo import naver
+    err = None
+    if naver.enabled():
+        try:
+            for h in naver.geocode(q if q.startswith("서울") else "서울특별시 " + q)[:5]:
+                if h["address"] and "서울" in h["address"]:
+                    out.append({"name": h["road"] or h["address"], "lng": h["lng"], "lat": h["lat"]})
+            return out, None
+        except Exception as e:           # noqa: BLE001
+            err = type(e).__name__
+    try:
+        q2 = q if "서울" in q else "서울 " + q
+        out += _osm(q2) or _osm(q)
+    except Exception as e:               # noqa: BLE001
+        err = type(e).__name__
+    return out, (err if not out else None)
+
+
+def nearest(lng, lat):
+    d = np.hypot((S.lng - lng) * 88.3, (S.lat - lat) * 111.0) * 1000      # m (서울 위도 근사)
+    return d
+
+
 @st.cache_data
 def points():
     return pd.DataFrame({"i": np.arange(S.n), "name": "반지하 후보", "lng": S.lng.astype(float).round(6), "lat": S.lat.astype(float).round(6), "gu": S.gu})
@@ -180,6 +232,39 @@ only = sb.checkbox("주의 이상만 표시", value=True)
 show_spot = sb.checkbox("위험 지대 표시", value=True)
 
 lv = o["level"][step]
+
+# ---------------------------------------------------------------- 주소 검색
+NEAR_M = 30          # 검색 위치에서 이 거리 안의 반지하 후보를 '그 건물'로 봄
+SHOW_M = 100         # 이 거리 안이면 가장 가까운 후보의 판정을 바로 보여 줌
+AROUND_M = 200       # 주변 요약 반경
+hit = None
+q = st.text_input("주소·장소 검색", placeholder="예: 관악구 신림로 330, 신림역, 봉천동 (도로명 주소가 가장 정확합니다)",
+                  max_chars=60).strip()
+if q:
+    with st.spinner("주소를 찾는 중…"):
+        res, err = geocode(q)
+    if err:
+        st.error("주소 검색 서비스에 연결하지 못했습니다. 잠시 뒤 다시 시도하세요.")
+    elif not res:
+        st.warning("서울에서 찾지 못했습니다. 도로명 주소(예: 관악구 신림로 330)나 역·건물 이름으로 검색해 보세요.")
+    else:
+        pick = st.selectbox("검색 결과", range(len(res)), format_func=lambda j: res[j]["name"]) if len(res) > 1 else 0
+        hit = res[pick]
+        d = nearest(hit["lng"], hit["lat"])
+        hit["bld"] = int(d.argmin())
+        hit["dist"] = float(d[hit["bld"]])
+        hit["exact"] = any(ch.isdigit() for ch in hit["name"])     # 번지·건물번호까지 찾은 결과 (동 이름만이면 건물을 고르지 않음)
+        near = d <= AROUND_M
+        nc = np.bincount(lv[near] + 1, minlength=5)
+        if near.any():
+            st.success(f"**{hit['name']}** 주변 {AROUND_M}m 반지하 후보 **{int(near.sum()):,}동** — "
+                       f"위험 {nc[4]} · 경고 {nc[3]} · 주의 {nc[2]} · 낮음 {nc[1]}"
+                       + (f" · 판정 불가 {nc[0]}" if nc[0] else "")
+                       + ("" if hit["dist"] <= NEAR_M or "spot" in hit or not hit["exact"] else
+                          f"  \n검색 위치 {NEAR_M}m 안에는 반지하 후보가 없습니다 (가장 가까운 후보 {hit['dist']:.0f}m)."))
+        else:
+            st.info(f"**{hit['name']}** 주변 {AROUND_M}m 안에 반지하 후보 건물이 없습니다 (가장 가까운 후보 {hit['dist']:.0f}m).")
+
 cnt = np.bincount(lv + 1, minlength=5)
 c = st.columns(5)
 for j, (lab, n) in enumerate(zip(["위험", "경고", "주의", "낮음", "판정 불가"], [cnt[4], cnt[3], cnt[2], cnt[1], cnt[0]])):
@@ -190,10 +275,17 @@ P["level"] = lv
 col = np.array([NONE] + COLORS, dtype=np.uint8)[lv + 1]
 P["r"], P["g"], P["b"] = col[:, 0], col[:, 1], col[:, 2]
 P["grade"] = np.array(["판정 불가"] + GRADE)[lv + 1]
+keep = np.ones(len(P), bool)
 if only:
-    P = P[P.level >= 1]
+    keep &= P.level.to_numpy() >= 1
 if gu != "서울 전체":
-    P = P[P.gu == gu]
+    keep &= P.gu.to_numpy() == gu
+if hit:                                  # 검색한 곳 주변은 '낮음'까지 모두 보여 줌
+    keep |= nearest(hit["lng"], hit["lat"]) <= 600
+P = P[keep]
+if hit:
+    view = pdk.ViewState(longitude=hit["lng"], latitude=hit["lat"], zoom=16.3)
+elif gu != "서울 전체":
     m = S.gu == gu
     view = pdk.ViewState(longitude=float(np.median(S.lng[m])), latitude=float(np.median(S.lat[m])), zoom=12.3)
 else:
@@ -210,17 +302,32 @@ if show_spot:
     layers.append(pdk.Layer("ScatterplotLayer", D, id="spot", get_position="[lng, lat]", get_fill_color="[r, g, b, 235]",
                             get_line_color=[41, 59, 70], line_width_min_pixels=2, stroked=True, get_radius=120,
                             radius_min_pixels=6, radius_max_pixels=14, pickable=True))
+if hit:
+    M = pd.DataFrame([{"lng": hit["lng"], "lat": hit["lat"], "name": hit["name"], "gu": "검색 위치", "grade": "-"}])
+    layers += [pdk.Layer("ScatterplotLayer", M, id="pin_ring", get_position="[lng, lat]", get_fill_color=[30, 80, 200, 40],
+                         get_line_color=[30, 80, 200], stroked=True, line_width_min_pixels=2, get_radius=AROUND_M),
+               pdk.Layer("ScatterplotLayer", M, id="pin", get_position="[lng, lat]", get_fill_color=[30, 80, 200, 255],
+                         get_line_color=[255, 255, 255], stroked=True, line_width_min_pixels=2, get_radius=6,
+                         radius_min_pixels=7, pickable=True)]
 tip = {"html": "<b>{gu}</b> {name}<br/>등급: <b>{grade}</b>", "style": {"fontSize": "13px"}}
+mkey = "map-" + (f"{hit['lng']:.6f},{hit['lat']:.6f}" if hit else "all")     # 새로 검색하면 이전 클릭 선택을 지움
 ev = st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=view, map_style="light", tooltip=tip),
-                     on_select="rerun", selection_mode="single-object", height=620, key="map")
+                     on_select="rerun", selection_mode="single-object", height=620, key=mkey)
+if hit:
+    st.caption(f"파란 점: 검색 위치 · 파란 원: 주변 {AROUND_M}m. 검색한 곳 근처는 '낮음' 건물도 함께 표시합니다.")
 
-# ---------------------------------------------------------------- 클릭한 곳
+# ---------------------------------------------------------------- 클릭한 곳 (없으면 검색한 곳)
 sel = (getattr(ev, "selection", None) or {}).get("objects") or {}
 kind, idx = None, None
 if sel.get("spot"):
     kind, idx = "spot", int(sel["spot"][0]["i"])
 elif sel.get("bld"):
     kind, idx = "building", int(sel["bld"][0]["i"])
+elif hit and "spot" in hit:
+    kind, idx = "spot", hit["spot"]
+elif hit and hit["dist"] <= SHOW_M and hit["exact"]:
+    kind, idx = "building", hit["bld"]
+by_search = kind is not None and not sel
 if kind is None:
     st.info("지도에서 건물(점)이나 위험 지대(테두리 있는 원)를 누르면 판정 근거와 행동 요령이 나옵니다.")
     st.stop()
@@ -231,6 +338,14 @@ with _lock:
     facts, d = A._place(kind, mode, step, idx)
 x = llm.fallback(facts)
 st.subheader(f"{d['title']} — {d['grade']}")
+if by_search:
+    if kind == "spot":
+        st.caption(f"검색한 '{hit['name']}'입니다. 건물은 지도에서 점을 누르세요.")
+    elif hit["dist"] <= NEAR_M:
+        st.caption(f"검색한 '{hit['name']}' 위치의 반지하 후보입니다 ({hit['dist']:.0f}m). 다른 건물은 지도에서 점을 누르세요.")
+    else:
+        st.warning(f"검색한 주소의 건물은 반지하 후보 목록에 없습니다. 아래는 {hit['dist']:.0f}m 떨어진 **가장 가까운 반지하 후보**의 판정입니다. "
+                   "다른 건물은 지도에서 점을 누르세요.")
 a, b = st.columns([3, 2])
 with a:
     st.markdown(f"**{x['summary']}**")
