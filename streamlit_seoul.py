@@ -38,7 +38,8 @@ from src.config import DATA, settings  # noqa: E402
 for k in KEYS:
     if os.environ.get(k):
         setattr(settings, k.lower(), os.environ[k])
-HAS_LIVE = bool(os.environ.get("SEOUL_OPEN_API_KEY") and os.environ.get("KMA_API_KEY"))
+HAS_LIVE = bool(settings.seoul_open_api_key and settings.kma_api_key)     # Secrets(클라우드) 또는 .env(로컬)
+LIVE_EVERY_S = 600
 
 RELEASE = "https://github.com/yunsu0429-netizen/sillim-flood-alert/releases/download/seoul-data-v1/"
 FILES = ("static.npz", "hotspots.json", "ev_20220808.npz", "ev_20250813.npz")
@@ -82,7 +83,13 @@ def runtime():
     for k in EVENTS:
         A.EV[k] = A.E.replay(k)
     if HAS_LIVE:
-        A.L.start()
+        A.L.cycle()                          # 첫 화면부터 현재 판정이 보이게 한 번은 바로 계산
+
+        def loop():                          # 앱이 깨어 있는 동안 10분마다 다시 수집·판정
+            while True:
+                time.sleep(LIVE_EVERY_S)
+                A.L.cycle()
+        threading.Thread(target=loop, daemon=True, name="seoul-live").start()
     return A, threading.Lock()
 
 
@@ -108,25 +115,36 @@ st.caption(f"서울 25개 구 반지하 후보 {S.n:,}동과 위험 지대 {len(
 
 from src.seoul.engine import EVENTS  # noqa: E402
 
-opts = {k: e["name"] for k, e in EVENTS.items()}
-if HAS_LIVE:
-    opts["live"] = "실시간"
+opts = {"live": "현재 (실시간)", **{k: e["name"] for k, e in EVENTS.items()}}
 sb = st.sidebar
 mode = sb.selectbox("보는 자료", list(opts), format_func=opts.get)
 if mode == "live":
     o = A.L.snap
-    if o is None:
-        st.info(f"실시간 판정을 준비하고 있습니다 ({A.L.status.get('state')}). 잠시 뒤 새로고침하세요.")
+    if not HAS_LIVE:
+        st.warning("현재 판정에 필요한 서울 열린데이터광장·기상청 인증키가 설정되지 않았습니다. 왼쪽에서 과거 호우를 선택하세요.")
         st.stop()
-    sb.caption(f"갱신 {A.L.status.get('updated') or '-'} · 10분마다")
-    for e in A.L.status.get("errors") or []:
+    if o is None:
+        st.warning(f"현재 판정을 만들지 못했습니다 ({A.L.status.get('state')}: {', '.join(A.L.status.get('errors') or [])}). 잠시 뒤 다시 시도합니다.")
+        st.stop()
+    st_ = A.L.status
+    sb.caption(f"현재 판정 {o['times'][0]:%m월 %d일 %H:%M} · 계산 {(st_.get('updated') or '-')[11:]} · 10분마다 갱신\n\n"
+               f"강우량계 {st_.get('gauges', 0)}곳 · 기상청 예보 {st_.get('forecast', 0)}개 구 (이후 60분은 예보 강우로 계산)")
+    for e in st_.get("errors") or []:
         sb.warning(e)
+    if sb.button("지금 다시 계산"):
+        with st.spinner("서울시·기상청 자료를 다시 받는 중…"):
+            A.L.cycle()
+        st.rerun()
 else:
     o = A.EV[mode]
     sb.caption(EVENTS[mode]["note"])
 times = o["times"]
 default = next((i for i, t in enumerate(times) if t.strftime("%H:%M") == "21:00"), len(times) - 1) if mode != "live" else 0
-step = sb.select_slider("시각", options=list(range(len(times))), value=default, format_func=lambda i: times[i].strftime("%m월 %d일 %H:%M"))
+if mode == "live":
+    fmt = lambda i: f"지금 {times[i]:%H:%M}" if i == 0 else f"{i * 10}분 뒤 {times[i]:%H:%M} (예보)"  # noqa: E731
+else:
+    fmt = lambda i: times[i].strftime("%m월 %d일 %H:%M")  # noqa: E731
+step = sb.select_slider("시각", options=list(range(len(times))), value=default, format_func=fmt)
 
 gus = ["서울 전체"] + list(S.gu_names)
 gu = sb.selectbox("자치구", gus)
